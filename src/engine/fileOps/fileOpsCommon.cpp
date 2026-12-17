@@ -19,6 +19,10 @@
 
 #include "fileOpsCommon.h"
 
+#ifdef HAVE_SID_IMPORT
+bool importSID(DivSong& ds, const unsigned char* file, size_t len, const char* path, String& error);
+#endif
+
 bool DivEngine::load(unsigned char* f, size_t slen, const char* nameHint) {
   unsigned char* file;
   size_t len;
@@ -30,6 +34,41 @@ bool DivEngine::load(unsigned char* f, size_t slen, const char* nameHint) {
   }
 
   if (!systemsRegistered) registerSystems();
+
+  if (memcmp(f,"PSID",4)==0 || memcmp(f,"RSID",4)==0) {
+#ifdef HAVE_SID_IMPORT
+    warnings="";
+    DivSong ds;
+    bool ok=importSID(ds,f,slen,nameHint,lastError);
+    delete[] f;
+    if (!ok) {
+      ds.unload();
+      return false;
+    }
+    addWarning("SID transcription: default subtune only. Notes, envelopes and effects are approximations. See song notes for timing.");
+    if (active) quitDispatch();
+    BUSY_BEGIN_SOFT;
+    saveLock.lock();
+    song.unload();
+    song=ds;
+    hasLoadedSomething=true;
+    changeSong(0);
+    saveLock.unlock();
+    BUSY_END;
+    if (active) {
+      initDispatch();
+      BUSY_BEGIN;
+      renderSamples();
+      reset();
+      BUSY_END;
+    }
+    return true;
+#else
+    delete[] f;
+    lastError="SID import requires a build with libsidplayfp";
+    return false;
+#endif
+  }
 
   // step 0: get extension of file
   String extS;

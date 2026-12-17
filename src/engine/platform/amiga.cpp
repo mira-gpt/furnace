@@ -217,6 +217,8 @@ void DivPlatformAmiga::acquireDirect(blip_buffer_t** bb, size_t len) {
         } else {
           output=amiga.nextOut[i]*amiga.audVol[i];
         }
+        const int percent=patternVolume[i];
+        if (percent!=100) output=output*percent/100;
         if (i==0 || i==3) {
           outL+=(output*sep1)>>7;
           outR+=(output*sep2)>>7;
@@ -224,7 +226,8 @@ void DivPlatformAmiga::acquireDirect(blip_buffer_t** bb, size_t len) {
           outL+=(output*sep2)>>7;
           outR+=(output*sep1)>>7;
         }
-        oscBuf[i]->putSample(h,(amiga.nextOut[i]*MIN(64,amiga.audVol[i]&127))<<1);
+        const int scopeSample=amiga.nextOut[i]*MIN(64,amiga.audVol[i]&127)*2;
+        oscBuf[i]->putSample(h,percent==100?scopeSample:scopeSample*percent/100);
       } else {
         // TODO: we can remove this!
         oscBuf[i]->putSample(h,0);

@@ -45,7 +45,8 @@ std::vector<std::pair<int,int>> DivChannelData::optimize() {
       for (int j=0; j<DIV_MAX_PATTERNS; j++) {
         if (j==i) continue;
         if (data[j]==NULL) continue;
-        if (memcmp(data[i]->newData,data[j]->newData,DIV_MAX_ROWS*DIV_MAX_COLS*sizeof(short))==0) {
+        if (data[i]->volumePercent==data[j]->volumePercent &&
+            memcmp(data[i]->newData,data[j]->newData,DIV_MAX_ROWS*DIV_MAX_COLS*sizeof(short))==0) {
           delete data[j];
           data[j]=NULL;
           logV("%d == %d",i,j);
@@ -95,6 +96,7 @@ bool DivPattern::isEmpty() {
 
 void DivPattern::copyOn(DivPattern* dest) {
   dest->name=name;
+  dest->volumePercent=volumePercent;
   memcpy(dest->newData,newData,sizeof(newData));
 }
 

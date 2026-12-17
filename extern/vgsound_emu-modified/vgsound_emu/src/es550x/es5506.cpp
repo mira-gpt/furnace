@@ -66,7 +66,15 @@ void es5506_core::voice_tick()
 		const u8 ca = m_voice[i].cr().ca() & 7;
 		if (ca < 6)
 		{
-			m_ch[ca] += m_voice[i].ch();
+			if (m_voice_volume_percent[i] == 100)
+			{
+				m_ch[ca] += m_voice[i].ch();
+			}
+			else
+			{
+				m_ch[ca].set_left(m_ch[ca].left() + voice_lout(i));
+				m_ch[ca].set_right(m_ch[ca].right() + voice_rout(i));
+			}
 		}
 	}
 }

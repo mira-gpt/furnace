@@ -667,6 +667,16 @@ void FurnaceGUI::initSettings() {
           ret=true;
         }
         ImGui::SameLine();
+        if (ImGui::Button(_("ES5506 (OTTO)"))) {
+          FurnaceGUISysDef otto(_("Ensoniq ES5506 (OTTO)"),{
+            FurnaceGUISysDefChip(DIV_SYSTEM_ES5506,1.0f,0,"channels=31")
+          });
+          settings.initialSys.clear();
+          settings.initialSys.loadFromMemory(otto.definition.c_str());
+          settings.initialSysName=otto.name;
+          ret=true;
+        }
+        ImGui::SameLine();
         if (ImGui::Button(_("Randomize"))) {
           settings.initialSys.clear();
           int howMany=1+rand()%3;
@@ -1210,7 +1220,10 @@ void FurnaceGUI::initSettings() {
         if (!(midiMap.directChannel && midiMap.directProgram)) {
           if (ImGui::Checkbox(_("Program change is instrument selection"),&midiMap.programChange)) ret=true;
         }
-        //ImGui::Checkbox(_("Listen to MIDI clock"),&midiMap.midiClock);
+        if (ImGui::Checkbox(_("Listen to MIDI clock"),&midiMap.midiClock)) ret=true;
+        if (ImGui::IsItemHovered()) {
+          ImGui::SetTooltip("%s",_("Follow external MIDI Start, Clock and Stop (24 pulses per beat)."));
+        }
         //ImGui::Checkbox(_("Listen to MIDI time code"),&midiMap.midiTimeCode);
         if (ImGui::Combo(_("Value input style"),&midiMap.valueInputStyle,LocalizedComboGetter,valueInputStyles,7)) ret=true;
         if (midiMap.valueInputStyle>3) {
@@ -1783,6 +1796,10 @@ void FurnaceGUI::initSettings() {
       SETTING_CHECKBOX(
         _N("Keyboard note/value input repeat (hold key to input continuously)"),
         inputRepeat
+      ),
+      SETTING_CHECKBOX(
+        _N("Record note off when releasing a key during live recording"),
+        recordKeyboardNoteOff
       ),
       SettingEntry::Radio(
         _N("Effect input behavior:"),

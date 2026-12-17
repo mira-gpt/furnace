@@ -295,6 +295,9 @@ these files are not distributed with Furnace as they are under copyright. you sh
   - if off: moving the cursor onto the value `A5` and typing a "B" results in `0B`.
   - if on: moving the cursor onto the value `A5` and typing a "B" results in `5B`.
 - **Keyboard note/value input repeat (hold key to input continuously)**
+- **Record note off when releasing a key during live recording**: writes a
+  note cut into the pattern when a recorded computer-keyboard note is released.
+  Off by default; live audition still releases the note normally.
 - **Effect input behavior:**
   - **Move down**: after entering an effect (or effect value), the cursor moves down.
   - **Move to effect value (otherwise move down)**: after entering an effect, the cursor moves to its value. if entering a value, the cursor moves down.

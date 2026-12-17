@@ -69,6 +69,9 @@
 #endif
 
 #include "actionUtil.h"
+#if defined(__linux__) && !defined(__ANDROID__)
+#include "dogSocket.h"
+#endif
 
 #ifdef HAVE_SNDFILE
 #include <sndfile.h>
@@ -1028,6 +1031,12 @@ Size=323,217\n\
 Collapsed=0\n\
 DockId=0x00000006,2\n\
 \n\
+[Window][Bibliothek]\n\
+Pos=653,24\n\
+Size=323,217\n\
+Collapsed=0\n\
+DockId=0x00000006,3\n\
+\n\
 [Window][Pattern]\n\
 Pos=0,243\n\
 Size=939,557\n\
@@ -1355,12 +1364,12 @@ void FurnaceGUI::play(int row) {
     wasFollowing=false;
   }
   if (followPattern) makeCursorUndo();
-  if (!followPattern) e->setOrder(curOrder);
   if (row>=0) {
-    if (!e->playToRow(row)) {
+    if (!e->playToRow(row,followPattern ? -1 : curOrder)) {
       showError(_("the song is over!"));
     }
   } else {
+    if (!followPattern) e->setOrder(curOrder);
     if (!e->play()) {
       showError(_("the song is over!"));
     }
@@ -1369,6 +1378,8 @@ void FurnaceGUI::play(int row) {
   orderNibble=false;
   chordInputOffset=0;
   activeNotes.clear();
+  recordedKeys.clear();
+  if (edit && liveKeyboardChannel()>=0) nextWindow=GUI_WINDOW_PATTERN;
 }
 
 void FurnaceGUI::setOrder(unsigned char order, bool forced) {
@@ -1381,6 +1392,7 @@ void FurnaceGUI::setOrder(unsigned char order, bool forced) {
 void FurnaceGUI::stop() {
   bool wasPlaying=e->isPlaying();
   e->stop();
+  recordedKeys.clear();
   curNibble=0;
   orderNibble=false;
   chordInputOffset=0;
@@ -1400,13 +1412,59 @@ void FurnaceGUI::stop() {
   }
 }
 
-void FurnaceGUI::previewNote(int refChan, int note, bool autoNote) {
+int FurnaceGUI::keyboardGateTicks(int channel) {
+  if (channel<0 || channel>=DIV_MAX_CHANS) return 0;
+  int ticks=keyboardGate[channel].load(std::memory_order_relaxed);
+  if (ticks>0 && e->song.compatFlags.delayBehavior!=2) {
+    ticks=MIN(ticks,MAX(0,e->getPreviewSpeed()-1));
+  }
+  return ticks;
+}
+
+int FurnaceGUI::liveKeyboardChannel() const {
+  const int ch=liveActiveChannel.load(std::memory_order_relaxed);
+  return ch>=0 && ch<e->getTotalChannelCount() ? ch : -1;
+}
+
+int FurnaceGUI::liveInstrumentIndex(int channel) const {
+  if (channel<0 || channel>=DIV_MAX_CHANS) return -1;
+  const DivInstrument* assigned=liveInstruments[channel].load(std::memory_order_relaxed);
+  if (!assigned) return -1;
+  const auto it=std::find(e->song.ins.begin(),e->song.ins.end(),assigned);
+  return it==e->song.ins.end() ? -1 : (int)(it-e->song.ins.begin());
+}
+
+void FurnaceGUI::selectLiveInstrument(int index) {
+  if (index<0 || index==curIns) return;
+  setCurIns(index);
+  wantScrollListIns=true;
+  wavePreviewInit=true;
+  updateFMPreview=true;
+}
+
+void FurnaceGUI::clearLiveInstruments() {
+  for (auto& instrument: liveInstruments) instrument.store(nullptr,std::memory_order_relaxed);
+}
+
+void FurnaceGUI::pruneLiveInstruments() {
+  for (int i=0; i<DIV_MAX_CHANS; ++i) {
+    if (liveInstrumentIndex(i)<0) liveInstruments[i].store(nullptr,std::memory_order_relaxed);
+  }
+}
+
+void FurnaceGUI::previewNote(int refChan, int note, bool fixedChannel) {
+  const int gate=curWindow==GUI_WINDOW_PATTERN ? keyboardGateTicks(refChan) : 0;
+  const int percent=(curWindow==GUI_WINDOW_PATTERN && refChan>=0 && refChan<DIV_MAX_CHANS)
+    ? MIN(e->supportsPatternVolume(refChan)?250:100,keyboardVolume[refChan].load(std::memory_order_relaxed)) : 100;
   e->setMidiBaseChan(refChan);
-  e->synchronized([this,note]() {
-    if (!e->autoNoteOn(-1,curIns,note)) failedNoteOn=true;
+  const int target=fixedChannel ? refChan : -1;
+  e->synchronized([this,note,gate,percent,target]() {
+    const int assigned=liveInstrumentIndex(target);
+    if (!e->autoNoteOn(-1,assigned>=0 ? assigned : curIns,note,-1,0,gate,percent,target)) failedNoteOn=true;
+    if (target>=0) return; // A live channel is one voice, not an instrument stack.
     for (int mi=0; mi<7; mi++) {
       if (multiIns[mi]!=-1) {
-        e->autoNoteOn(-1,multiIns[mi],note,-1,multiInsTranspose[mi]);
+        e->autoNoteOn(-1,multiIns[mi],note,-1,multiInsTranspose[mi],gate,percent);
       }
     }
   });
@@ -1432,8 +1490,60 @@ void FurnaceGUI::stopPreviewNote(SDL_Scancode scancode, bool autoNote) {
   }
 }
 
-void FurnaceGUI::noteInput(int num, int key, int vol, int chanOff) {
-  int ch=cursor.xCoarse;
+bool FurnaceGUI::takeLiveKeyPosition(const SDL_KeyboardEvent& ev, LiveKeyPosition& pos) {
+  std::lock_guard<std::mutex> lock(liveKeyLock);
+  for (auto i=liveKeyPositions.begin(); i!=liveKeyPositions.end(); ++i) {
+    if (i->timestamp!=ev.timestamp || i->window!=ev.windowID ||
+        i->type!=ev.type || i->key!=ev.keysym.scancode) continue;
+    pos=*i;
+    liveKeyPositions.erase(i);
+    return true;
+  }
+  return false;
+}
+
+void FurnaceGUI::recordKeyRelease(const SDL_KeyboardEvent& ev, const LiveKeyPosition* pos) {
+  for (auto i=recordedKeys.begin(); i!=recordedKeys.end();) {
+    if (i->second.key!=ev.keysym.scancode) {
+      ++i;
+      continue;
+    }
+    const int ch=i->first;
+    const RecordedKey note=i->second;
+    i=recordedKeys.erase(i);
+    if (!settings.recordKeyboardNoteOff || !pos || !edit || !followPattern || !e->isPlaying() || e->isStepping() ||
+        note.subsong!=e->getCurrentSubSong() || ch>=e->getTotalChannelCount()) continue;
+    int ord=pos->order;
+    int row=pos->row;
+    if (ord<0 || ord>=e->curSubSong->ordersLen || row<0 || row>=e->curSubSong->patLen) continue;
+    const auto advance=[&] {
+      if (++row>=e->curSubSong->patLen) {
+        row=0;
+        if (++ord>=e->curSubSong->ordersLen) ord=0;
+      }
+    };
+    if (pos->ticks<=pos->speed/2) advance();
+    int patIndex=e->curOrders->ord[ch][ord];
+    if (patIndex==note.pattern && row==note.row) {
+      advance(); // A short tap must not erase the note it just recorded.
+      patIndex=e->curOrders->ord[ch][ord];
+      if (patIndex==note.pattern && row==note.row) continue;
+    }
+    DivPattern* pat=e->curPat[ch].getPattern(patIndex,true);
+    if (pat->newData[row][DIV_PAT_NOTE]!=-1) continue; // don't overwrite another note
+    const UndoRegion region(ord,ch,row,ord,ch,row);
+    prepareUndo(GUI_UNDO_PATTERN_EDIT,region);
+    pat->newData[row][DIV_PAT_NOTE]=DIV_NOTE_OFF;
+    if (settings.removeInsOff) pat->newData[row][DIV_PAT_INS]=-1;
+    if (settings.removeVolOff) pat->newData[row][DIV_PAT_VOL]=-1;
+    makeUndo(GUI_UNDO_PATTERN_EDIT,region);
+  }
+}
+
+void FurnaceGUI::noteInput(int num, int key, int vol, int chanOff, const LiveKeyPosition* pos, bool keyboard) {
+  const int target=keyboard ? liveKeyboardChannel() : -1;
+  int ch=target>=0 ? target : cursor.xCoarse;
+  if (target>=0) chanOff=0;
   int ord=curOrder;
   int y=cursor.y;
   int tick=0;
@@ -1450,8 +1560,17 @@ void FurnaceGUI::noteInput(int num, int key, int vol, int chanOff) {
     }
   }
 
-  if (e->isPlaying() && !e->isStepping() && followPattern) {
-    e->getPlayPosTick(ord,y,tick,speed);
+  const bool live=e->isPlaying() && !e->isStepping() && followPattern;
+  if (live) {
+    if (pos && pos->order>=0 && pos->order<e->curSubSong->ordersLen &&
+        pos->row>=0 && pos->row<e->curSubSong->patLen) {
+      ord=pos->order;
+      y=pos->row;
+      tick=pos->ticks;
+      speed=pos->speed;
+    } else {
+      e->getPlayPosTick(ord,y,tick,speed);
+    }
     if (tick<=(speed/2)) { // round
       // TODO: detect 0Dxx/0Bxx?
       if (++y>=e->curSubSong->patLen) {
@@ -1465,7 +1584,8 @@ void FurnaceGUI::noteInput(int num, int key, int vol, int chanOff) {
 
   logV("noteInput: chan %d, offset %d, %d:%d %d/%d",ch,chanOff,ord,y,tick,speed);
 
-  DivPattern* pat=e->curPat[ch].getPattern(e->curOrders->ord[ch][ord],true);
+  const int patIndex=e->curOrders->ord[ch][ord];
+  DivPattern* pat=e->curPat[ch].getPattern(patIndex,true);
   bool removeIns=false;
   bool doNotAdvance=false;
 
@@ -1499,7 +1619,10 @@ void FurnaceGUI::noteInput(int num, int key, int vol, int chanOff) {
     doNotAdvance=true;
   } else {
     pat->newData[y][DIV_PAT_NOTE]=num;
-    if (latchIns==-2) {
+    const int assigned=liveInstrumentIndex(target);
+    if (assigned>=0) {
+      pat->newData[y][DIV_PAT_INS]=assigned;
+    } else if (latchIns==-2) {
       if (curIns>=(int)e->song.ins.size()) curIns=-1;
       if (curIns>=0) {
         pat->newData[y][DIV_PAT_INS]=curIns;
@@ -1507,14 +1630,36 @@ void FurnaceGUI::noteInput(int num, int key, int vol, int chanOff) {
     } else if (latchIns!=-1 && !e->song.ins.empty()) {
       pat->newData[y][DIV_PAT_INS]=MIN(((int)e->song.ins.size())-1,latchIns);
     }
-    int maxVol=e->getMaxVolumeChan(ch);
+    const int maxVol=e->getMaxVolumeChan(ch);
     if (latchVol!=-1) {
       pat->newData[y][DIV_PAT_VOL]=MIN(maxVol,latchVol);
     } else if (vol!=-1) {
       pat->newData[y][DIV_PAT_VOL]=e->mapVelocity(ch,pow((float)vol/127.0f,midiMap.volExp));
+    } else if (keyboard && maxVol>0) {
+      const int channelVol=CLAMP(e->getChanState(ch)->volume>>8,0,maxVol);
+      const int percent=MIN(e->supportsPatternVolume(ch)?250:100,keyboardVolume[ch].load(std::memory_order_relaxed));
+      pat->newData[y][DIV_PAT_VOL]=MIN(maxVol,(channelVol*percent+50)/100);
     }
     if (latchEffect!=-1) pat->newData[y][DIV_PAT_FX(0)]=latchEffect;
     if (latchEffectVal!=-1) pat->newData[y][DIV_PAT_FXVAL(0)]=latchEffectVal;
+    if (keyboard) {
+      const int gate=keyboardGateTicks(ch);
+      if (gate>0) {
+        int freeSlot=-1;
+        for (int col=0; col<e->curPat[ch].effectCols; ++col) {
+          const short effect=pat->newData[y][DIV_PAT_FX(col)];
+          if (effect==0xec) {
+            freeSlot=-1; // An explicit cut wins.
+            break;
+          }
+          if (freeSlot<0 && effect==-1 && pat->newData[y][DIV_PAT_FXVAL(col)]==-1) freeSlot=col;
+        }
+        if (freeSlot>=0) {
+          pat->newData[y][DIV_PAT_FX(freeSlot)]=0xec;
+          pat->newData[y][DIV_PAT_FXVAL(freeSlot)]=gate;
+        }
+      }
+    }
   }
   if (removeIns) {
     if (settings.removeInsOff) {
@@ -1522,6 +1667,13 @@ void FurnaceGUI::noteInput(int num, int key, int vol, int chanOff) {
     }
     if (settings.removeVolOff) {
       pat->newData[y][DIV_PAT_VOL]=-1;
+    }
+  }
+  if (live) {
+    if (settings.recordKeyboardNoteOff && pos && key<GUI_NOTE_OFF) {
+      recordedKeys[ch]={pos->key,e->getCurrentSubSong(),patIndex,y};
+    } else {
+      recordedKeys.erase(ch);
     }
   }
   if ((!e->isPlaying() || !followPattern) && (chanOff<1 || noteInputMode!=GUI_NOTE_INPUT_CHORD) && !doNotAdvance) {
@@ -1860,7 +2012,7 @@ void FurnaceGUI::orderInput(int num) {
     if (++latchTarget>4) latchTarget=0; \
   }
 
-void FurnaceGUI::keyDown(SDL_Event& ev) {
+void FurnaceGUI::keyDown(SDL_Event& ev, const LiveKeyPosition* pos) {
   if (introPos<11.0 && !shortIntro) return;
   if (aboutOpen) return;
   if (cvOpen) return;
@@ -2044,11 +2196,15 @@ void FurnaceGUI::keyDown(SDL_Event& ev) {
             curOrder>=0 && curOrder<DIV_MAX_PATTERNS &&
             cursor.y>=0 && cursor.y<DIV_MAX_ROWS &&
             (!ev.key.repeat || settings.inputRepeat)) {
-          if (cursor.xFine==0) { // note
+          const int target=liveKeyboardChannel();
+          const bool armed=target>=0;
+          if (cursor.xFine==0 || (armed && noteKeys.count(ev.key.keysym.scancode))) { // note
+            if (!armed && e->isPlaying() && !e->isStepping()) break;
             // check whether we're in a raw frequency note (if so we must use value keys instead)
-            DivPattern* pat=e->curPat[cursor.xCoarse].getPattern(e->curOrders->ord[cursor.xCoarse][curOrder],true);
+            const int ch=armed ? target : cursor.xCoarse;
+            DivPattern* pat=e->curPat[ch].getPattern(e->curOrders->ord[ch][curOrder],true);
 
-            if (pat->newData[cursor.y][DIV_PAT_NOTE]==DIV_NOTE_RAW) {
+            if (ch==cursor.xCoarse && cursor.xFine==0 && pat->newData[cursor.y][DIV_PAT_NOTE]==DIV_NOTE_RAW) {
               auto it=valueKeys.find(ev.key.keysym.sym);
               if (it!=valueKeys.cend()) {
                 int num=it->second;
@@ -2062,7 +2218,7 @@ void FurnaceGUI::keyDown(SDL_Event& ev) {
                 if (it1!=noteKeys.cend()) {
                   int key=it1->second;
                   if (edit && key==GUI_NOTE_RAW) {
-                    noteInput(0,key,-1,chordInputOffset);
+                    noteInput(0,key,-1,chordInputOffset,pos);
                   }
                 }
               }
@@ -2076,7 +2232,7 @@ void FurnaceGUI::keyDown(SDL_Event& ev) {
                 if (num>179) num=179; // B-9
 
                 if (edit) {
-                  noteInput(num,key,-1,chordInputOffset);
+                  noteInput(num,key,-1,chordInputOffset,pos,true);
                 }
                 chordInputOffset++;
               }
@@ -2204,7 +2360,13 @@ void FurnaceGUI::openFileDialog(FurnaceGUIFileDialogs type) {
       if (!dirExists(workingDirSong)) workingDirSong=getHomeDir();
       hasOpened=fileDialog->openLoad(
         _("Open File"),
-        {_("compatible files"), "*.fur *.dmf *.mod *.s3m *.xm *.it *.fc13 *.fc14 *.smod *.fc *.ftm *.0cc *.dnm *.eft *.fub *.tfe *.mid *.midi *.kar *.smf",
+        {_("compatible files"), "*.fur *.dmf *.mod *.s3m *.xm *.it *.fc13 *.fc14 *.smod *.fc *.ftm *.0cc *.dnm *.eft *.fub *.tfe *.mid *.midi *.kar *.smf"
+#ifdef HAVE_SID_IMPORT
+         " *.sid *.SID",
+         _("SIDuck: C64 SID to patterns (approximate)"), "*.sid *.SID",
+#else
+         ,
+#endif
          _("all files"), "*"},
         workingDirSong,
         dpiScale
@@ -2894,7 +3056,7 @@ int FurnaceGUI::save(String path, int dmfVersion) {
   return 0;
 }
 
-int FurnaceGUI::load(String path) {
+int FurnaceGUI::load(String path, bool remix) {
   bool wasPlaying=e->isPlaying();
   if (!path.empty()) {
     logI("loading module...");
@@ -2947,6 +3109,10 @@ int FurnaceGUI::load(String path) {
     // calls back into here with midiImportPending set once the user confirms.
     if (!midiImportPending && len>=4 && memcmp(file,"MThd",4)==0) {
       delete[] file;
+      if (remix) {
+        lastError=_("Import the MIDI before creating a remix.");
+        return 1;
+      }
       pendingMIDIPath=path;
       displayMIDIImport=true;
       return 0;
@@ -2960,6 +3126,9 @@ int FurnaceGUI::load(String path) {
   backupLock.lock();
   curFileName=path;
   backupLock.unlock();
+  recordedKeys.clear();
+  liveActiveChannel.store(-1,std::memory_order_relaxed);
+  clearLiveInstruments();
   modified=false;
   curNibble=0;
   orderNibble=false;
@@ -2985,7 +3154,7 @@ int FurnaceGUI::load(String path) {
   e->calcSongTimestamps();
   // do not auto-play a backup
   if (path.find(backupPath)!=0) {
-    if (settings.playOnLoad==2 || (settings.playOnLoad==1 && wasPlaying)) {
+    if (!remix && (settings.playOnLoad==2 || (settings.playOnLoad==1 && wasPlaying))) {
       play();
     }
   } else {
@@ -3006,15 +3175,18 @@ int FurnaceGUI::load(String path) {
   if (!tutorial.importedIT && e->song.version==DIV_VERSION_IT) {
     showWarning(_("you have imported an Impulse Tracker module!\nkeep the following in mind:\n\n- Furnace is not a replacement for your IT player\n- import is not perfect. your song may sound different:\n  - envelopes have been converted to macros\n  - global volume changes are not supported\n  - channel volume changes are not supported\n  - New Note Actions (NNA) are not supported\n\nhave fun!"),GUI_WARN_IMPORT);
   }
+  if (remix) remixCurrentSong();
   return 0;
 }
 
-void FurnaceGUI::openRecentFile(String path) {
+void FurnaceGUI::openSongFile(String path, bool remix) {
   if (modified) {
     nextFile=path;
-    showWarning(_("Unsaved changes! Save changes before opening file?"),GUI_WARN_OPEN_DROP);
+    showWarning(remix ? _("Unsaved changes! Save changes before creating a remix of the selected song?")
+                      : _("Unsaved changes! Save changes before opening file?"),
+                remix ? GUI_WARN_OPEN_REMIX : GUI_WARN_OPEN_DROP);
   } else {
-    if (load(path)>0) {
+    if (load(path,remix)>0) {
       showError(fmt::sprintf(_("Error while loading file! (%s)"),lastError));
     }
   }
@@ -3252,6 +3424,29 @@ void FurnaceGUI::showWarning(String what, FurnaceGUIWarnings type) {
         wCancel,
       };
       break;
+    case GUI_WARN_REMIX:
+      if (modified) {
+        warnChoices={
+          {_N("Save source and remix"),kYes,[this]{
+            if (curFileName.empty() || curFileName.find(backupPath)==0 || e->song.version>=0xff00) {
+              openFileDialog(GUI_FILE_SAVE);
+              postWarnAction=GUI_WARN_REMIX;
+            } else if (save(curFileName,e->song.isDMF?e->song.version:0)>0) {
+              showError(fmt::sprintf(_("Error while saving file! (%s)"),lastError));
+            } else {
+              remixCurrentSong();
+            }
+          }},
+          {_N("Remix without saving"),kNo,[this]{ remixCurrentSong(); }},
+          wCancel,
+        };
+      } else {
+        warnChoices={
+          {_N("Create remix"),kOk,[this]{ remixCurrentSong(); }},
+          wCancel,
+        };
+      }
+      break;
     case GUI_WARN_OPEN:
       warnChoices={
         {tYes,kYes,[this]{
@@ -3312,26 +3507,27 @@ void FurnaceGUI::showWarning(String what, FurnaceGUIWarnings type) {
         wCancel,
       };
       break;
+    case GUI_WARN_OPEN_REMIX:
     case GUI_WARN_OPEN_DROP:
       warnChoices={
-        {tYes,kYes,[this]{
+        {tYes,kYes,[this,type]{
           if (curFileName=="" || curFileName.find(backupPath)==0 || e->song.version>=0xff00) {
             openFileDialog(GUI_FILE_SAVE);
-            postWarnAction=GUI_WARN_OPEN_DROP;
+            postWarnAction=type;
           } else {
             if (save(curFileName,e->song.isDMF?e->song.version:0)>0) {
               showError(fmt::sprintf(_("Error while saving file! (%s)"),lastError));
               nextFile="";
             } else {
-              if (load(nextFile)>0) {
+              if (load(nextFile,type==GUI_WARN_OPEN_REMIX)>0) {
                 showError(fmt::sprintf(_("Error while loading file! (%s)"),lastError));
               }
               nextFile="";
             }
           }
         }},
-        {tNo,kNo,[this]{
-          if (load(nextFile)>0) {
+        {tNo,kNo,[this,type]{
+          if (load(nextFile,type==GUI_WARN_OPEN_REMIX)>0) {
             showError(fmt::sprintf(_("Error while loading file! (%s)"),lastError));
           }
           nextFile="";
@@ -4210,6 +4406,15 @@ int FurnaceGUI::processEvent(SDL_Event* ev) {
 #endif
   if (introPos<11.0 && !shortIntro) return 1;
   if (cvOpen) return 1;
+  if ((ev->type==SDL_KEYDOWN || ev->type==SDL_KEYUP) && edit && followPattern &&
+      e->isPlaying() && !e->isStepping() && noteKeys.find(ev->key.keysym.scancode)!=noteKeys.end()) {
+    // Sample the playhead before previewing the key or deferring it to the GUI loop.
+    LiveKeyPosition pos{ev->key.timestamp,ev->key.windowID,ev->type,ev->key.keysym.scancode};
+    e->getPlayPosTick(pos.order,pos.row,pos.ticks,pos.speed);
+    std::lock_guard<std::mutex> lock(liveKeyLock);
+    if (liveKeyPositions.size()>=256) liveKeyPositions.pop_front();
+    liveKeyPositions.push_back(pos);
+  }
   if (ev->type==SDL_KEYDOWN) {
     if (!ev->key.repeat && latchTarget==0 && !wantCaptureKeyboard && !sampleMapWaitingInput && (ev->key.keysym.mod&(~(VALID_MODS)))==0) {
       if (settings.notePreviewBehavior==0) return 1;
@@ -4260,22 +4465,36 @@ int FurnaceGUI::processEvent(SDL_Event* ev) {
         case GUI_WINDOW_ORDERS: // ignore here
           break;
         case GUI_WINDOW_PATTERN:
-          if (settings.notePreviewBehavior==1) {
-            if (cursor.xFine!=0) break;
-          } else if (settings.notePreviewBehavior==2) {
-            if (edit && cursor.xFine!=0) break;
+          // A key assigned to Delete is consumed by keyDown, even if it is
+          // also mapped to a piano note. Don't audition it beforehand.
+          {
+            auto action=actionMapPat.find(ev->key.keysym.sym);
+            if (action!=actionMapPat.cend() && action->second==GUI_ACTION_PAT_DELETE) break;
+          }
+          if (liveKeyboardChannel()<0) {
+            if (e->isPlaying() && !e->isStepping()) break;
+            if (settings.notePreviewBehavior==1) {
+              if (cursor.xFine!=0) break;
+            } else if (settings.notePreviewBehavior==2) {
+              if (edit && cursor.xFine!=0) break;
+            }
           }
           // fall-through
         default: {
+          const int target=curWindow==GUI_WINDOW_PATTERN ? liveKeyboardChannel() : -1;
           if (warnIsOpen && !settings.warnNotePassthrough) break;
-          if (curRawNoteState==GUI_RAWNOTE_PENDING) break;
-          if (curRawNoteState==GUI_RAWNOTE_READY) {
+          const bool rawAtCursor=target<0 || (target==cursor.xCoarse && cursor.xFine==0);
+          if (rawAtCursor && curRawNoteState==GUI_RAWNOTE_PENDING) break;
+          if (rawAtCursor && curRawNoteState==GUI_RAWNOTE_READY) {
             auto it=valueKeys.find(ev->key.keysym.sym);
             if (it!=valueKeys.cend()) {
               int num=it->second;
-              if (!e->autoNoteOn(-1,curIns,(curRawNote<<4)|num|DIV_NOTE_RAW_FLAG)) failedNoteOn=true;
-              pendingRawNote=(curRawNote<<4)|num;
-              pendingRawNoteKey=ev->key.keysym.sym;
+              e->synchronized([this,num,target,ev]() {
+                const int assigned=liveInstrumentIndex(target);
+                pendingRawNote=(curRawNote<<4)|num;
+                pendingRawNoteKey=ev->key.keysym.sym;
+                if (!e->autoNoteOn(-1,assigned>=0 ? assigned : curIns,pendingRawNote|DIV_NOTE_RAW_FLAG,-1,0,0,100,target)) failedNoteOn=true;
+              });
             }
             break;
           }
@@ -4289,7 +4508,7 @@ int FurnaceGUI::processEvent(SDL_Event* ev) {
             if (num>119) num=119; // B-9
 
             if (key!=100 && key!=101 && key!=102 && key!=103) {
-              previewNote(cursor.xCoarse,num+60);
+              previewNote(target>=0 ? target : cursor.xCoarse,num+60,target>=0);
             }
           }
           break;
@@ -4660,11 +4879,78 @@ bool FurnaceGUI::loop() {
     settingsOpen=true;
   }
 
+#if defined(__linux__) && !defined(__ANDROID__)
+  DogSocket dog;
+  auto control=[this](const std::string& line)->std::string {
+    if ((introPos<11.0 && !shortIntro) || !e->curSubSong) return "error busy";
+    std::istringstream input(line);
+    std::string cmd,extra;
+    int a=0,b=0;
+    input>>cmd;
+    const int channels=e->getTotalChannelCount();
+    const bool external=e->getMidiNumberedSync()!=0 || e->getMidiClockFollow();
+    if (cmd=="channel" || cmd=="new" || cmd=="copy" || cmd=="prev" || cmd=="clear") {
+      if (!(input>>a) || input>>extra || a<1 || a>channels) return "error channel";
+      if (curOrder<0 || curOrder>=e->curSubSong->ordersLen) return "error order";
+      const int ch=a-1;
+      if (cmd=="clear") {
+        clearPatternAt(curOrder,ch);
+      } else if (cmd!="channel") {
+        bool used[DIV_MAX_PATTERNS]={}, append;
+        int prev,next,blank;
+        patternSlots(ch,e->curOrders->ord[ch][curOrder],used,prev,next,append,blank);
+        const int slot=cmd=="prev" ? prev : blank;
+        if (slot<0) return "error no-previous-pattern";
+        if (slot>=DIV_MAX_PATTERNS) return "error no-free-slot";
+        selectPatternAt(curOrder,ch,slot,cmd=="copy");
+      }
+      return fmt::sprintf("ok channel=%d mute=%d order=%d pattern=%02X",a,
+          (int)e->isChannelMuted(a-1),curOrder,e->curOrders->ord[a-1][curOrder]);
+    }
+    if (cmd=="mute" || cmd=="pattern") {
+      if (!(input>>a>>b) || input>>extra || a<1 || a>channels) return "error channel";
+      int ch=a-1;
+      if (cmd=="mute") {
+        if (b!=0 && b!=1) return "error mute";
+        e->muteChannel(ch,b!=0);
+        return fmt::sprintf("ok channel=%d mute=%d",a,(int)e->isChannelMuted(ch));
+      }
+      if (curOrder<0 || curOrder>=e->curSubSong->ordersLen ||
+          b<0 || b>=DIV_MAX_PATTERNS || !e->curPat[ch].data[b]) return "error slot";
+      selectPatternAt(curOrder,ch,b,false);
+      return fmt::sprintf("ok channel=%d order=%d pattern=%02X",a,curOrder,b);
+    }
+    if (cmd=="vol" || cmd=="play" || cmd=="sync") {
+      if (!(input>>a) || input>>extra || a<0 || a>(cmd=="vol" ? 300 : 1)) return "error value";
+      if (cmd=="vol") {
+        e->lockEngine([this,a]() { e->song.masterVol=a/100.0f; });
+        MARK_MODIFIED;
+      } else if (cmd=="sync") {
+        e->setMidiNumberedSync(a!=0);
+      } else {
+        if (external) return "error external-clock";
+        if (a && !e->isPlaying()) play();
+        if (!a && e->isPlaying()) stop();
+      }
+    } else if (line!="status") return "error command";
+    int order=0,row=0;
+    e->getPlayPos(order,row);
+    int sync=e->getMidiNumberedSync();
+    return fmt::sprintf("ok play=%d sync=%s midi_bpm=%.2f vol=%.0f channels=%d order=%d row=%d edit_order=%d",
+        (int)e->isPlaying(),sync==2 ? "locked" : sync==1 ? "waiting" : e->getMidiClockFollow() ? "midi" : "off",
+        e->getMidiInputBPM(),e->song.masterVol*100,channels,order,row,curOrder);
+  };
+#endif
   while (!quit) {
+#if defined(__linux__) && !defined(__ANDROID__)
+    if (dog.pollRequest(control)) { WAKE_UP; }
+#endif
     SDL_Event ev;
     SelectionPoint prevCursor=cursor;
     if (e->isPlaying()) {
       WAKE_UP;
+    } else {
+      recordedKeys.clear();
     }
     if (--drawHalt<=0) {
       drawHalt=0;
@@ -4805,9 +5091,11 @@ bool FurnaceGUI::loop() {
           break;
         }
 #endif
-        case SDL_KEYDOWN:
+        case SDL_KEYDOWN: {
+          LiveKeyPosition pos;
+          const bool captured=takeLiveKeyPosition(ev.key,pos);
           if (!ImGui::GetIO().WantCaptureKeyboard || (newFilePicker->isOpened() && !ImGui::GetIO().WantTextInput)) {
-            keyDown(ev);
+            keyDown(ev,captured ? &pos : nullptr);
           }
           if (introPos<11.0 && !shortIntro) {
             if (ev.key.keysym.scancode==SDL_SCANCODE_SPACE || ev.key.keysym.scancode==SDL_SCANCODE_ESCAPE || ev.key.keysym.scancode==SDL_SCANCODE_RETURN) {
@@ -4820,7 +5108,11 @@ bool FurnaceGUI::loop() {
           injectBackUp=true;
 #endif
           break;
-        case SDL_KEYUP:
+        }
+        case SDL_KEYUP: {
+          LiveKeyPosition pos;
+          const bool captured=takeLiveKeyPosition(ev.key,pos);
+          recordKeyRelease(ev.key,captured ? &pos : nullptr);
           // for now
           if (!ImGui::GetIO().WantCaptureKeyboard || (newFilePicker->isOpened() && !ImGui::GetIO().WantTextInput)) {
             keyUp(ev);
@@ -4830,6 +5122,7 @@ bool FurnaceGUI::loop() {
             introSkipDo=false;
           }
           break;
+        }
         case SDL_DROPFILE:
           if (ev.drop.file!=NULL) {
             if (introPos<11.0) {
@@ -5361,12 +5654,10 @@ bool FurnaceGUI::loop() {
     if (!mobileUI) {
       ImGui::BeginMainMenuBar();
       if (ImGui::BeginMenu(settings.capitalMenuBar?_("File"):_("file"))) {
-        if (ImGui::MenuItem(_("new..."),BIND_FOR(GUI_ACTION_NEW))) {
-          if (modified) {
-            showWarning(_("Unsaved changes! Save changes before creating a new song?"),GUI_WARN_NEW);
-          } else {
-            displayNew=true;
-          }
+        if (ImGui::BeginMenu(_("New"))) {
+          if (ImGui::MenuItem(_("New Song..."),BIND_FOR(GUI_ACTION_NEW))) doAction(GUI_ACTION_NEW);
+          if (ImGui::MenuItem(_("Remix..."))) requestRemix();
+          ImGui::EndMenu();
         }
         if (ImGui::MenuItem(_("open..."),BIND_FOR(GUI_ACTION_OPEN))) {
           if (modified) {
@@ -5387,7 +5678,7 @@ bool FurnaceGUI::loop() {
                 recentFile.erase(i);
                 i--;
               }
-              openRecentFile(item);
+              openSongFile(item);
             }
           }
           if (recentFile.empty()) {
@@ -5931,6 +6222,8 @@ bool FurnaceGUI::loop() {
       MEASURE(waveList,drawWaveList());
       MEASURE(waveEdit,drawWaveEdit());
       MEASURE(insList,drawInsList());
+      drawModLibrary();
+      drawMyInstruments();
       MEASURE(insEdit,drawInsEdit());
       MEASURE(mixer,drawMixer());
 
@@ -6284,11 +6577,15 @@ bool FurnaceGUI::loop() {
                   case GUI_WARN_NEW:
                     displayNew=true;
                     break;
+                  case GUI_WARN_REMIX:
+                    remixCurrentSong();
+                    break;
                   case GUI_WARN_OPEN:
                     openOpen=true;
                     break;
+                  case GUI_WARN_OPEN_REMIX:
                   case GUI_WARN_OPEN_DROP:
-                    if (load(nextFile)>0) {
+                    if (load(nextFile,postWarnAction==GUI_WARN_OPEN_REMIX)>0) {
                       showError(fmt::sprintf(_("Error while loading file! (%s)"),lastError));
                     }
                     nextFile="";
@@ -6303,8 +6600,6 @@ bool FurnaceGUI::loop() {
                     break;
                 }
                 postWarnAction=GUI_WARN_GENERIC;
-              } else if (postWarnAction==GUI_WARN_OPEN_DROP) {
-                nextFile="";
               }
               break;
             }
@@ -6963,6 +7258,9 @@ bool FurnaceGUI::loop() {
         }
       }
       fileDialog->close();
+      if (postWarnAction==GUI_WARN_OPEN_DROP || postWarnAction==GUI_WARN_OPEN_REMIX) {
+        nextFile.clear();
+      }
       postWarnAction=GUI_WARN_GENERIC;
 
       if (openOpen) {
@@ -7031,6 +7329,8 @@ bool FurnaceGUI::loop() {
       displayNew=false;
       if (settings.newSongBehavior==1) {
         e->createNewFromDefaults();
+        liveActiveChannel.store(-1,std::memory_order_relaxed);
+        clearLiveInstruments();
         undoHist.clear();
         redoHist.clear();
         curFileName="";
@@ -7386,6 +7686,7 @@ bool FurnaceGUI::loop() {
             }
             if (ImGui::Button(_("Instruments"))) {
               stop();
+              clearLiveInstruments();
               e->lockEngine([this]() {
                 e->song.clearInstruments();
               });
@@ -7441,6 +7742,7 @@ bool FurnaceGUI::loop() {
             if (ImGui::Button(_("Remove unused instruments"))) {
               stop();
               e->delUnusedIns();
+              pruneLiveInstruments();
               MARK_MODIFIED;
               ImGui::CloseCurrentPopup();
             }
@@ -9208,6 +9510,7 @@ void FurnaceGUI::syncState() {
   workingDirIns=e->getConfString("lastDirIns",workingDir);
   workingDirWave=e->getConfString("lastDirWave",workingDir);
   workingDirSample=e->getConfString("lastDirSample",workingDir);
+  modLibraryDir=e->getConfString("modLibraryDir",getHomeDir()+"Music"+DIR_SEPARATOR_STR+"AmigaMods");
   workingDirAudioExport=e->getConfString("lastDirAudioExport",workingDir);
   workingDirVGMExport=e->getConfString("lastDirVGMExport",workingDir);
   workingDirS98Export=e->getConfString("lastDirS98Export",workingDir);
@@ -9408,6 +9711,7 @@ void FurnaceGUI::commitState(DivConfig& conf) {
   conf.set("lastDirLayout",workingDirLayout);
   conf.set("lastDirConfig",workingDirConfig);
   conf.set("lastDirMusic",workingDirMusic);
+  conf.set("modLibraryDir",modLibraryDir);
   conf.set("lastDirTest",workingDirTest);
 
   // commit last open windows
@@ -10361,6 +10665,9 @@ FurnaceGUI::FurnaceGUI():
   memset(chanOscLP0,0,sizeof(float)*DIV_MAX_CHANS);
   memset(chanOscLP1,0,sizeof(float)*DIV_MAX_CHANS);
   memset(chanOscVol,0,sizeof(float)*DIV_MAX_CHANS);
+  for (auto& gate: keyboardGate) gate.store(0,std::memory_order_relaxed);
+  for (auto& volume: keyboardVolume) volume.store(100,std::memory_order_relaxed);
+  clearLiveInstruments();
   for (int i=0; i<DIV_MAX_CHANS; i++) {
     chanOscChan[i].pitch=0.0f;
   }

@@ -22,10 +22,23 @@
 #include "misc/cpp/imgui_stdlib.h"
 #include "plot_nolerp.h"
 #include "guiConst.h"
+#include "../fileutils.h"
 #include "../ta-log.h"
+#include "../utfutils.h"
+#include <algorithm>
+#include <cerrno>
+#include <memory>
 #include <fmt/printf.h>
 #include <imgui.h>
 #include <imgui_internal.h>
+
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <dirent.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 #define DIR_DRAG_SOURCE(_d,_a,_c) \
   if (ImGui::BeginDragDropSource()) { \
@@ -224,6 +237,9 @@ void FurnaceGUI::insListItem(int i, int dir, int asset) {
       if (ImGui::MenuItem(_("save"))) {
         doAction(GUI_ACTION_INS_LIST_SAVE);
       }
+      if (ImGui::MenuItem(_("Add to My Instruments"),NULL,false,i<(int)e->song.ins.size())) {
+        addMyInstrument(*e->song.ins[i]);
+      }
       if (ImGui::MenuItem(_("save (.dmp)"))) {
         doAction(GUI_ACTION_INS_LIST_SAVE_DMP);
       }
@@ -344,11 +360,21 @@ void FurnaceGUI::sampleListItem(int i, int dir, int asset) {
     notifySampleChange=true;
     lastAssetType=2;
     ImGui::PushStyleColor(ImGuiCol_Text,uiColors[GUI_COLOR_TEXT]);
+    if (ImGui::MenuItem(_("Play (80%)"),NULL,false,sample->samples>0)) {
+      e->previewSample(i,-1,-1,-1,0.8f);
+    }
+    if (ImGui::MenuItem(_("Stop sample preview"),NULL,false,e->isPreviewingSample())) {
+      e->stopSamplePreview();
+    }
+    ImGui::Separator();
     if (ImGui::MenuItem(_("edit"))) {
       nextWindow=GUI_WINDOW_SAMPLE_EDIT;
     }
     if (ImGui::MenuItem(_("make instrument"))) {
       doAction(GUI_ACTION_SAMPLE_MAKE_INS);
+    }
+    if (ImGui::MenuItem(_("Add to My Instruments"),NULL,false,sample->samples>0)) {
+      addMySample(i);
     }
     if (ImGui::MenuItem(_("make me a drum kit"))) {
       doAction(GUI_ACTION_SAMPLE_LIST_MAKE_MAP);
@@ -1325,6 +1351,420 @@ void FurnaceGUI::drawSampleList(bool asChild) {
     if (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows)) curWindow=GUI_WINDOW_SAMPLE_LIST;
     ImGui::End();
   }
+}
+
+namespace {
+bool isAmigaMod(String name) {
+  for (char& ch: name) {
+    if (ch>='A' && ch<='Z') ch+='a'-'A';
+  }
+  return name.size()>4 &&
+    (name.compare(0,4,"mod.")==0 || name.compare(name.size()-4,4,".mod")==0);
+}
+
+bool isFurnaceInstrument(String name) {
+  for (char& ch: name) {
+    if (ch>='A' && ch<='Z') ch+='a'-'A';
+  }
+  return name.size()>4 && name.compare(name.size()-4,4,".fui")==0;
+}
+
+bool listLibraryFiles(const String& root, std::vector<String>& files, bool (*accept)(String),
+                      std::vector<String>* folders=nullptr) {
+  if (root.empty()) return false;
+  std::vector<String> pending={""};
+  bool complete=true;
+  while (!pending.empty()) {
+    String relative=std::move(pending.back());
+    pending.pop_back();
+    String dir=root+DIR_SEPARATOR_STR+relative;
+    auto addEntry=[&](const String& name, bool directory, bool regular) {
+      if (name=="." || name=="..") return;
+      const String path=relative+name;
+      if (directory) {
+        pending.push_back(path+DIR_SEPARATOR_STR);
+        if (folders) folders->push_back(path);
+      }
+      else if (regular && accept(name)) files.push_back(path);
+    };
+#ifdef _WIN32
+    WIN32_FIND_DATAW entry;
+    const String glob=dir+"*";
+    HANDLE handle=FindFirstFileW(utf8To16(glob.c_str()).c_str(),&entry);
+    if (handle==INVALID_HANDLE_VALUE) {
+      if (GetLastError()!=ERROR_FILE_NOT_FOUND) complete=false;
+      continue;
+    }
+    do {
+      if (entry.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT) continue;
+      bool directory=(entry.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)!=0;
+      addEntry(utf16To8(entry.cFileName),directory,!directory);
+    } while (FindNextFileW(handle,&entry));
+    if (GetLastError()!=ERROR_NO_MORE_FILES) complete=false;
+    FindClose(handle);
+#else
+    DIR* handle=opendir(dir.c_str());
+    if (!handle) {
+      complete=false;
+      continue;
+    }
+    while (dirent* entry=readdir(handle)) {
+      const String name=entry->d_name;
+      if (name=="." || name=="..") continue;
+      struct stat status;
+      if (lstat((dir+name).c_str(),&status)!=0) {
+        complete=false;
+        continue;
+      }
+      addEntry(name,S_ISDIR(status.st_mode),S_ISREG(status.st_mode));
+    }
+    closedir(handle);
+#endif
+  }
+  std::sort(files.begin(),files.end());
+  if (folders) std::sort(folders->begin(),folders->end());
+  return complete;
+}
+
+bool validLibraryName(const String& name) {
+  if (name.empty() || name.size()>128 || name.front()==' ' || name.back()==' ' || name.back()=='.') return false;
+  return std::none_of(name.begin(),name.end(),[](unsigned char ch) {
+    return ch<32 || ch==127 || ch=='/' || ch=='\\' || ch==':' || ch=='<' || ch=='>' ||
+      ch=='"' || ch=='|' || ch=='?' || ch=='*';
+  });
+}
+
+String instrumentFolder(const String& entry) {
+  const size_t split=entry.find_last_of(DIR_SEPARATOR);
+  return split==String::npos ? "." : entry.substr(0,split);
+}
+
+String instrumentFilename(const String& entry) {
+  const size_t split=entry.find_last_of(DIR_SEPARATOR);
+  return split==String::npos ? entry : entry.substr(split+1);
+}
+
+// Do not follow symlinked categories: the list also skips them on Refresh.
+bool checkLibraryEntry(const String& root, const String& relative, bool finalIsDirectory) {
+  if (relative==".") return finalIsDirectory && dirExists(root.c_str());
+  size_t start=0;
+  for (;;) {
+    const size_t end=relative.find(DIR_SEPARATOR,start);
+    const bool last=end==String::npos;
+    const String part=relative.substr(start,last ? end : end-start);
+    if (part.empty() || part=="." || part=="..") return false;
+    const bool directory=!last || finalIsDirectory;
+    const String path=root+DIR_SEPARATOR_STR+(last ? relative : relative.substr(0,end));
+#ifdef _WIN32
+    const DWORD attr=GetFileAttributesW(utf8To16(path.c_str()).c_str());
+    if (attr==INVALID_FILE_ATTRIBUTES || (attr&FILE_ATTRIBUTE_REPARSE_POINT) ||
+        ((attr&FILE_ATTRIBUTE_DIRECTORY)!=0)!=directory) return false;
+#else
+    struct stat status;
+    if (lstat(path.c_str(),&status)!=0 ||
+        !(directory ? S_ISDIR(status.st_mode) : S_ISREG(status.st_mode))) return false;
+#endif
+    if (last) return true;
+    start=end+1;
+  }
+}
+
+const char* moveLibraryInstrument(const String& dir, const String& entry, const String& folder,
+                                  const String& filename) {
+  if (!checkLibraryEntry(dir,entry,false) || !checkLibraryEntry(dir,folder,true)) {
+    return _("The instrument or destination folder is missing. Refresh the library.");
+  }
+  const String source=dir+DIR_SEPARATOR_STR+entry;
+  const String target=dir+DIR_SEPARATOR_STR+(folder=="." ? "" : folder+DIR_SEPARATOR_STR)+filename;
+  if (source==target) return nullptr;
+#ifdef _WIN32
+  if (MoveFileW(utf8To16(source.c_str()).c_str(),utf8To16(target.c_str()).c_str())) return nullptr;
+  if (GetLastError()==ERROR_ALREADY_EXISTS || GetLastError()==ERROR_FILE_EXISTS)
+    return _("That category already contains an instrument with this filename.");
+#else
+  // link() claims the destination without replacing an existing instrument.
+  if (link(source.c_str(),target.c_str())==0) {
+    if (deleteFile(source.c_str())) return nullptr;
+    if (!deleteFile(target.c_str())) {
+      return _("Could not remove the original. Both copies are still present.");
+    }
+  } else if (errno==EEXIST) {
+    return _("That category already contains an instrument with this filename.");
+  }
+#endif
+  return _("Could not change the instrument filename or location. The original was not removed.");
+}
+}
+
+void FurnaceGUI::drawModLibrary() {
+  if (settings.unifiedDataView) return;
+  if (ImGuiWindow* samples=ImGui::FindWindowByName("Samples")) {
+    if (samples->DockId) ImGui::SetNextWindowDockID(samples->DockId,ImGuiCond_FirstUseEver);
+  }
+  if (ImGui::Begin("Bibliothek",nullptr,globalWinFlags)) {
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    bool refresh=ImGui::InputTextWithHint("##ModLibraryDir","Ordner eingeben",&modLibraryDir,
+      ImGuiInputTextFlags_EnterReturnsTrue);
+    refresh|=ImGui::Button("Aktualisieren");
+    if (!modLibraryScanned || refresh) {
+      modLibraryScanned=true;
+      modLibraryScannedDir=modLibraryDir;
+      modLibraryFiles.clear();
+      modLibraryError=listLibraryFiles(modLibraryScannedDir,modLibraryFiles,isAmigaMod) ? "" :
+        "Ordner fehlt oder konnte nicht vollständig gelesen werden.";
+    }
+    if (!modLibraryError.empty()) ImGui::TextWrapped("%s",modLibraryError.c_str());
+    else if (modLibraryFiles.empty()) ImGui::TextUnformatted("Keine MOD-Dateien gefunden.");
+    ImGui::Separator();
+    if (ImGui::BeginChild("##ModLibraryFiles",ImVec2(0,0),0,ImGuiWindowFlags_HorizontalScrollbar)) {
+      ImGui::PushID(modLibraryScannedDir.c_str());
+      ImGuiListClipper clipper;
+      clipper.Begin((int)modLibraryFiles.size());
+      while (clipper.Step()) {
+        for (int i=clipper.DisplayStart; i<clipper.DisplayEnd; i++) {
+          const String& songPath=modLibraryFiles[i];
+          ImGui::PushID(i);
+          ImGui::TextUnformatted(songPath.c_str());
+          if (ImGui::BeginPopupContextItem("LibrarySongMenu")) {
+            if (ImGui::MenuItem(_("Load"))) {
+              openSongFile(modLibraryScannedDir+DIR_SEPARATOR_STR+songPath);
+            }
+            if (ImGui::MenuItem(_("Remix"))) {
+              openSongFile(modLibraryScannedDir+DIR_SEPARATOR_STR+songPath,true);
+            }
+            ImGui::EndPopup();
+          }
+          ImGui::PopID();
+        }
+      }
+      ImGui::PopID();
+    }
+    ImGui::EndChild();
+  }
+  ImGui::End();
+}
+
+void FurnaceGUI::addMyInstrument(DivInstrument& instrument) {
+  const String dir=e->getConfigPath()+DIR_SEPARATOR_STR+"my-instruments";
+  if (!dirExists(dir.c_str()) && !makeDir(dir.c_str()) && !dirExists(dir.c_str())) {
+    showError(_("Could not create the My Instruments folder."));
+    return;
+  }
+
+  String stem="instrument-";
+  for (unsigned char ch: instrument.name) {
+    if (stem.size()>=96) break;
+    if ((ch>='a' && ch<='z') || (ch>='A' && ch<='Z') || (ch>='0' && ch<='9') || ch=='-' || ch=='_') {
+      stem+=ch;
+    } else if (stem.back()!='-') {
+      stem+='-';
+    }
+  }
+  if (stem.back()=='-') stem.pop_back();
+  FILE* file=NULL;
+  String path;
+  for (int copy=1; copy<=9999; copy++) {
+    path=dir+DIR_SEPARATOR_STR+stem+(copy==1?"":fmt::sprintf("-%d",copy))+".fui";
+    file=ps_fopen(path.c_str(),"wbx");
+    if (file || errno!=EEXIST) break;
+  }
+  if (!file) {
+    showError(_("Could not save an instrument in My Instruments."));
+    return;
+  }
+
+  SafeWriter writer;
+  writer.init();
+  e->lockSave([&]() { instrument.putInsData2(&writer,true,&e->song,true); });
+  const bool complete=fwrite(writer.getFinalBuf(),1,writer.size(),file)==writer.size();
+  writer.finish();
+  if (fclose(file)!=0 || !complete) {
+    deleteFile(path.c_str());
+    showError(_("Could not write the entire instrument to My Instruments."));
+    return;
+  }
+  myInstrumentsScanned=false;
+}
+
+void FurnaceGUI::addMySample(int sample) {
+  if (sample<0 || sample>=(int)e->song.sample.size() || e->song.sample[sample]->samples<=0) return;
+  auto instrument=std::make_unique<DivInstrument>();
+  const bool es5506=cursor.xCoarse>=0 && cursor.xCoarse<e->song.chans &&
+    e->getPreferInsType(cursor.xCoarse)==DIV_INS_ES5506;
+  instrument->type=es5506?DIV_INS_ES5506:DIV_INS_AMIGA;
+  instrument->name=e->song.sample[sample]->name;
+  instrument->amiga.initSample=sample;
+  instrument->amiga.useSample=es5506;
+  addMyInstrument(*instrument);
+}
+
+void FurnaceGUI::loadMyInstrument(const String& path) {
+  if (e->song.ins.size()>=256) {
+    showError(_("too many instruments!"));
+    return;
+  }
+  const int samplesBefore=e->song.sampleLen;
+  auto instruments=e->instrumentFromFile(path.c_str(),true,false);
+  if (instruments.empty()) {
+    showError(fmt::sprintf(_("cannot load instrument! (%s)"),e->getLastError()));
+    return;
+  }
+  const String warning=e->getWarnings();
+  int count=-1;
+  for (auto* instrument: instruments) {
+    const int added=e->addInstrumentPtr(instrument);
+    if (added>0) count=added;
+  }
+  if (e->song.sampleLen!=samplesBefore) {
+    e->renderSamplesP();
+    e->notifyPitchTable();
+  }
+  if (count>0) {
+    MARK_MODIFIED;
+    setCurIns(count-1);
+    wantScrollListIns=true;
+    updateFMPreview=true;
+  }
+  if (!warning.empty()) showWarning(warning,GUI_WARN_GENERIC);
+}
+
+void FurnaceGUI::drawMyInstruments() {
+  ImGuiWindow* neighbor=ImGui::FindWindowByName("Bibliothek");
+  if (!neighbor || !neighbor->DockId) neighbor=ImGui::FindWindowByName("Samples");
+  if (!neighbor || !neighbor->DockId) neighbor=ImGui::FindWindowByName("Instruments");
+  if (neighbor && neighbor->DockId) ImGui::SetNextWindowDockID(neighbor->DockId,ImGuiCond_FirstUseEver);
+  if (ImGui::Begin("My Instruments",nullptr,globalWinFlags,_("My Instruments"))) {
+    const String dir=e->getConfigPath()+DIR_SEPARATOR_STR+"my-instruments";
+    ImGui::TextWrapped("%s",dir.c_str());
+    if (ImGui::Button(_("Refresh##MyInstruments")) || !myInstrumentsScanned) {
+      myInstrumentsScanned=true;
+      myInstrumentFiles.clear();
+      myInstrumentFolders.clear();
+      myInstrumentsScanOK=(dirExists(dir.c_str()) || makeDir(dir.c_str()) || dirExists(dir.c_str())) &&
+        listLibraryFiles(dir,myInstrumentFiles,isFurnaceInstrument,&myInstrumentFolders);
+      if (myInstrumentFilter!="." && !myInstrumentFilter.empty() &&
+          !std::binary_search(myInstrumentFolders.begin(),myInstrumentFolders.end(),myInstrumentFilter)) {
+        myInstrumentFilter.clear();
+      }
+    }
+    ImGui::SameLine();
+    if (ImGui::Button(_("+ Folder##MyInstruments"))) {
+      newInstrumentFolder.clear();
+      ImGui::OpenPopup("New instrument category");
+    }
+    if (ImGui::BeginPopupModal("New instrument category",NULL,ImGuiWindowFlags_AlwaysAutoResize|ImGuiWindowFlags_NoSavedSettings)) {
+      if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+      const bool enter=ImGui::InputTextWithHint("##InstrumentFolderName",_("Folder name"),&newInstrumentFolder,
+        ImGuiInputTextFlags_EnterReturnsTrue);
+      if (ImGui::Button(_("Create")) || enter) {
+        const String path=dir+DIR_SEPARATOR_STR+newInstrumentFolder;
+        if (!validLibraryName(newInstrumentFolder)) {
+          ImGui::CloseCurrentPopup();
+          showError(_("Enter one folder name without path separators or reserved characters."));
+        } else if (!makeDir(path.c_str())) {
+          ImGui::CloseCurrentPopup();
+          showError(_("Could not create the category. The folder may already exist."));
+        } else {
+          myInstrumentFilter=newInstrumentFolder;
+          myInstrumentsScanned=false;
+          ImGui::CloseCurrentPopup();
+        }
+      }
+      ImGui::SameLine();
+      if (ImGui::Button(_("Cancel")) || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+      ImGui::EndPopup();
+    }
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    const char* filterLabel=myInstrumentFilter.empty() ? _("All categories") :
+      myInstrumentFilter=="." ? _("Uncategorized") : myInstrumentFilter.c_str();
+    if (ImGui::BeginCombo("##MyInstrumentCategory",filterLabel)) {
+      if (ImGui::Selectable(_("All categories"),myInstrumentFilter.empty())) myInstrumentFilter.clear();
+      if (ImGui::Selectable(_("Uncategorized"),myInstrumentFilter==".")) myInstrumentFilter=".";
+      for (const String& folder: myInstrumentFolders) {
+        ImGui::PushID(folder.c_str());
+        if (ImGui::Selectable(folder.c_str(),myInstrumentFilter==folder)) myInstrumentFilter=folder;
+        ImGui::PopID();
+      }
+      ImGui::EndCombo();
+    }
+    if (!myInstrumentsScanOK) ImGui::TextWrapped("%s",_("Could not read the entire My Instruments folder."));
+    if (myInstrumentFiles.empty()) {
+      ImGui::TextWrapped("%s",_("Right-click an instrument or sample and choose Add to My Instruments."));
+    }
+    ImGui::Separator();
+    bool openRename=false;
+    if (ImGui::BeginChild("##MyInstrumentFiles",ImVec2(0,0),0,ImGuiWindowFlags_HorizontalScrollbar)) {
+      std::vector<int> visible;
+      if (!myInstrumentFilter.empty()) {
+        for (int i=0; i<(int)myInstrumentFiles.size(); i++) {
+          if (instrumentFolder(myInstrumentFiles[i])==myInstrumentFilter) visible.push_back(i);
+        }
+        if (visible.empty() && !myInstrumentFiles.empty()) ImGui::TextUnformatted(_("No instruments in this category."));
+      }
+      ImGuiListClipper clipper;
+      clipper.Begin(myInstrumentFilter.empty() ? (int)myInstrumentFiles.size() : (int)visible.size());
+      while (clipper.Step()) {
+        for (int row=clipper.DisplayStart; row<clipper.DisplayEnd; row++) {
+          const int i=myInstrumentFilter.empty() ? row : visible[row];
+          const String& entry=myInstrumentFiles[i];
+          const String display=entry.substr(0,entry.size()-4);
+          ImGui::PushID(i);
+          const bool clicked=ImGui::Selectable(display.c_str(),false,ImGuiSelectableFlags_AllowDoubleClick);
+          if (clicked && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+            loadMyInstrument(dir+DIR_SEPARATOR_STR+entry);
+          }
+          if (ImGui::BeginPopupContextItem("MyInstrumentMenu")) {
+            if (ImGui::MenuItem(_("Load into song"))) loadMyInstrument(dir+DIR_SEPARATOR_STR+entry);
+            if (ImGui::MenuItem(_("Rename..."))) {
+              renameInstrumentEntry=entry;
+              newInstrumentName=instrumentFilename(display);
+              openRename=true;
+            }
+            if (ImGui::BeginMenu(_("Move to category"),!myInstrumentFolders.empty())) {
+              const String current=instrumentFolder(entry);
+              const auto move=[&](const String& folder) {
+                if (const char* error=moveLibraryInstrument(dir,entry,folder,instrumentFilename(entry))) showError(error);
+                myInstrumentsScanned=false;
+              };
+              if (ImGui::MenuItem(_("Uncategorized"),NULL,false,current!=".")) move(".");
+              for (const String& folder: myInstrumentFolders) {
+                ImGui::PushID(folder.c_str());
+                if (ImGui::MenuItem(folder.c_str(),NULL,false,current!=folder)) move(folder);
+                ImGui::PopID();
+              }
+              ImGui::EndMenu();
+            }
+            ImGui::EndPopup();
+          }
+          ImGui::PopID();
+        }
+      }
+    }
+    ImGui::EndChild();
+    if (openRename) ImGui::OpenPopup("Rename library instrument");
+    if (ImGui::BeginPopupModal("Rename library instrument",NULL,ImGuiWindowFlags_AlwaysAutoResize|ImGuiWindowFlags_NoSavedSettings)) {
+      if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+      const bool enter=ImGui::InputTextWithHint("##InstrumentFilename",_("File name"),&newInstrumentName,
+        ImGuiInputTextFlags_EnterReturnsTrue|ImGuiInputTextFlags_AutoSelectAll);
+      if (ImGui::Button(_("Rename")) || enter) {
+        String base=newInstrumentName;
+        if (isFurnaceInstrument(base)) base.resize(base.size()-4);
+        ImGui::CloseCurrentPopup();
+        if (!validLibraryName(base)) {
+          showError(_("Enter one file name without path separators or reserved characters."));
+        } else {
+          if (const char* error=moveLibraryInstrument(dir,renameInstrumentEntry,
+              instrumentFolder(renameInstrumentEntry),base+".fui")) showError(error);
+          myInstrumentsScanned=false;
+        }
+      }
+      ImGui::SameLine();
+      if (ImGui::Button(_("Cancel")) || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+      ImGui::EndPopup();
+    }
+  }
+  ImGui::End();
 }
 
 // HACK: template. any way to remove it?

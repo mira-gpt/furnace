@@ -403,7 +403,7 @@ void FurnaceGUI::drawMobileControls() {
     pushToggleColors(edit);
     if (portrait) ImGui::SameLine();
     if (ImGui::Button(ICON_FA_CIRCLE "##Edit",buttonSize)) {
-      edit=!edit;
+      doAction(GUI_ACTION_TOGGLE_EDIT);
     }
     popToggleColors();
 
@@ -507,6 +507,11 @@ void FurnaceGUI::drawMobileControls() {
           } else {
             displayNew=true;
           }
+        }
+        ImGui::SameLine();
+        if (ImGui::Button(_("Remix..."))) {
+          mobileMenuOpen=false;
+          requestRemix();
         }
         ImGui::SameLine();
         if (ImGui::Button(_("Open"))) {
@@ -679,6 +684,23 @@ void FurnaceGUI::drawEditControls() {
     nextWindow=GUI_WINDOW_NOTHING;
   }
   if (!editControlsOpen) return;
+  const auto drawNumberedSync=[&] {
+    const int sync=e->getMidiNumberedSync();
+    const bool standardMidi=sync==0 && e->getMidiClockFollow();
+    const bool external=sync!=0 || standardMidi;
+    pushToggleColors(external);
+    if (ImGui::Button(sync==2 ? _("Sync: Locked##NumberedClock")
+        : sync==1 ? _("Sync: Waiting##NumberedClock")
+        : standardMidi ? _("Sync: MIDI##NumberedClock") : _("Sync: Off##NumberedClock"))) {
+      e->setMidiNumberedSync(!external);
+    }
+    popToggleColors();
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("%s",external
+        ? _("Disconnect the MIDI clock. Play uses Furnace's internal tempo again.")
+        : _("Follow Mixxx's numbered MIDI beats. Joins on the next predicted beat."));
+    }
+  };
   switch (settings.controlLayout) {
     case 0: // classic
       if (ImGui::Begin("Play/Edit Controls",&editControlsOpen,globalWinFlags,_("Play/Edit Controls"))) {
@@ -750,7 +772,10 @@ void FurnaceGUI::drawEditControls() {
           ImGui::SetTooltip(_("Stop"));
         }
         ImGui::SameLine();
-        ImGui::Checkbox(_("Edit"),&edit);
+        bool editChecked=edit;
+        if (ImGui::Checkbox(_("Edit"),&editChecked)) {
+          doAction(GUI_ACTION_TOGGLE_EDIT);
+        }
         ImGui::SameLine();
         bool ol=orderLock;
         if (ImGui::Checkbox(_("Lock"),&ol)) {
@@ -791,6 +816,8 @@ void FurnaceGUI::drawEditControls() {
           ImGui::SetTooltip(_("Polyphony"));
         }
         popToggleColors();
+        ImGui::SameLine();
+        drawNumberedSync();
       }
       if (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows)) curWindow=GUI_WINDOW_EDIT_CONTROLS;
       ImGui::End();
@@ -835,7 +862,7 @@ void FurnaceGUI::drawEditControls() {
         ImGui::SameLine();
         pushToggleColors(edit);
         if (ImGui::Button(ICON_FA_CIRCLE "##Edit")) {
-          edit=!edit;
+          doAction(GUI_ACTION_TOGGLE_EDIT);
         }
         if (ImGui::IsItemHovered()) {
           ImGui::SetTooltip(_("Edit"));
@@ -920,6 +947,8 @@ void FurnaceGUI::drawEditControls() {
           ImGui::SetTooltip(_("Polyphony"));
         }
         popToggleColors();
+        ImGui::SameLine();
+        drawNumberedSync();
       }
       if (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows)) curWindow=GUI_WINDOW_EDIT_CONTROLS;
       ImGui::End();
@@ -961,7 +990,7 @@ void FurnaceGUI::drawEditControls() {
 
         pushToggleColors(edit);
         if (ImGui::Button(ICON_FA_CIRCLE "##Edit",buttonSize)) {
-          edit=!edit;
+          doAction(GUI_ACTION_TOGGLE_EDIT);
         }
         if (ImGui::IsItemHovered()) {
           ImGui::SetTooltip(_("Edit"));
@@ -1057,6 +1086,7 @@ void FurnaceGUI::drawEditControls() {
           ImGui::SetTooltip(_("Polyphony"));
         }
         popToggleColors();
+        drawNumberedSync();
       }
       if (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows)) curWindow=GUI_WINDOW_EDIT_CONTROLS;
       ImGui::End();
@@ -1086,7 +1116,10 @@ void FurnaceGUI::drawEditControls() {
           play(0);
         }
         if (ImGui::IsItemHovered()) {
-          ImGui::SetTooltip(_("Play from the beginning of this pattern"));
+          ImGui::SetTooltip("%s",e->getMidiNumberedSync()
+            ? _("Rejoin the numbered MIDI clock on the next predicted beat")
+            : e->getMidiClockFollow() ? _("Play from the beginning of this pattern on the next MIDI downbeat")
+                                : _("Play from the beginning of this pattern"));
         }
         ImGui::SameLine();
         if (ImGui::Button(ICON_FA_STEP_FORWARD "##PlayRepeat")) {
@@ -1108,7 +1141,7 @@ void FurnaceGUI::drawEditControls() {
         ImGui::SameLine();
         pushToggleColors(edit);
         if (ImGui::Button(ICON_FA_CIRCLE "##Edit")) {
-          edit=!edit;
+          doAction(GUI_ACTION_TOGGLE_EDIT);
         }
         if (ImGui::IsItemHovered()) {
           ImGui::SetTooltip(_("Edit"));
@@ -1156,6 +1189,8 @@ void FurnaceGUI::drawEditControls() {
           ImGui::SetTooltip(_("Polyphony"));
         }
         popToggleColors();
+        ImGui::SameLine();
+        drawNumberedSync();
       }
       if (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows)) curWindow=GUI_WINDOW_EDIT_CONTROLS;
       ImGui::End();

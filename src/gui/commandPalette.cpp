@@ -365,7 +365,7 @@ void FurnaceGUI::drawPalette() {
           doAction(i);
           break;
         case CMDPAL_TYPE_RECENT:
-          openRecentFile(recentFile[i]);
+          openSongFile(recentFile[i]);
           break;
         case CMDPAL_TYPE_INSTRUMENTS:
           setCurIns(i-1);

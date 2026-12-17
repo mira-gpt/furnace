@@ -127,6 +127,43 @@ void findInSubs(std::vector<FurnaceGUISysDef>& where, std::vector<FurnaceGUISysD
   }
 }
 
+void FurnaceGUI::requestRemix() {
+  showWarning(
+    modified
+      ? _("Start a new remix with the current instruments, samples and setup, but no arrangement? Save the source song's changes first?")
+      : _("Start a new unsaved remix? All patterns and orders will be cleared from the remix. The source file will not change."),
+    GUI_WARN_REMIX);
+}
+
+void FurnaceGUI::remixCurrentSong() {
+  e->startRemix();
+  recordedKeys.clear();
+  liveActiveChannel.store(-1,std::memory_order_relaxed);
+  {
+    std::lock_guard<std::mutex> lock(backupLock);
+    curFileName.clear();
+  }
+  undoHist.clear();
+  redoHist.clear();
+  curOrder=0;
+  oldRow=0;
+  pendingStepUpdate=0;
+  curNibble=0;
+  orderNibble=false;
+  orderCursor=-1;
+  selecting=false;
+  selectingFull=false;
+  dragging=false;
+  if (wasFollowing) followPattern=true;
+  wasFollowing=false;
+  pendingPhoneme.buffer.clear();
+  cursor=selStart=selEnd=SelectionPoint();
+  updateScroll(0);
+  recalcTimestamps=true;
+  MARK_MODIFIED;
+  updateWindowTitle();
+}
+
 void FurnaceGUI::drawNewSong() {
   bool accepted=false;
   std::vector<int> sysDefStack;
@@ -289,6 +326,8 @@ void FurnaceGUI::drawNewSong() {
 
   if (accepted) {
     e->createNew(nextDesc.c_str(),nextDescName,false);
+    liveActiveChannel.store(-1,std::memory_order_relaxed);
+    clearLiveInstruments();
     undoHist.clear();
     redoHist.clear();
     curFileName="";

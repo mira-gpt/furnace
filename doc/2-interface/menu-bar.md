@@ -4,9 +4,13 @@ the menu bar allows you to select from five menus: file, edit, settings, window 
 
 ## file
 
-- **new...**: opens the new song dialog to choose a system.
+- **New → New Song...**: opens the new song dialog to choose a system.
   - click a system name to create a new song with it.
   - some systems have several variants, which are inside a group.
+- **New → Remix...**: starts an unsaved remix of the current song. It keeps
+  instruments, samples, wavetables, chip and mixer settings, and the active
+  subsong's tempo and channel setup. All patterns and order sequences are
+  removed, leaving one empty order. Save the remix under its own filename.
 - **open...**: opens the file picker, allowing you to select a song to open.
   - see [file formats](formats.md) for a list of formats Furnace is able to open.
 - **open recent**: contains a list of the songs you've opened before.

@@ -1,0 +1,98 @@
+#include "../src/engine/midiNumberedClock.h"
+#include <cassert>
+#include <cmath>
+#include <cstdio>
+#include <vector>
+
+int main() {
+  constexpr double rate=48000.0;
+  constexpr int block=256;
+  DivMidiNumberedClock clock;
+  for (int click=0; click<2; ++click) {
+    clock.start();
+    clock.marker(1,16,0);
+    assert(clock.pulse(0,0,0,rate));
+    const auto first=clock.takeJoin(0,block,rate);
+    assert(first.beat==1 && first.frame==0);
+    assert(!clock.takeJoin(block,2*block,rate).beat);
+  }
+  clock.reset();
+  int beat=0, length=0;
+  const unsigned char marker[]={0xf0,0x7d,0x4d,0x31,5,16,0xf7};
+  assert(DivMidiNumberedClock::decode(marker,sizeof(marker),beat,length));
+  assert(beat==5 && length==16);
+  assert(!DivMidiNumberedClock::decode(marker,sizeof(marker)-1,beat,length));
+  assert(!DivMidiNumberedClock::decode(nullptr,sizeof(marker),beat,length));
+  const unsigned char invalid[]={0xf0,0x7d,0x4d,0x31,17,16,0xf7};
+  assert(!DivMidiNumberedClock::decode(invalid,sizeof(invalid),beat,length));
+  assert(DivMidiNumberedClock::rowForBeat(6,4,64)==20);
+  assert(DivMidiNumberedClock::rowForBeat(6,4,16)==4);
+
+  struct Pulse { int frame, beat; };
+  std::vector<Pulse> trace;
+  constexpr int start=610;
+  for (int i=0; i<384; ++i) {
+    if (i==58) continue; // one dropped F8
+    const int jitter=i%24==0 ? 160 : (i%7-3)*25;
+    trace.push_back({start+i*1000+jitter,i%24==0 ? (4+i/24)%16+1 : 0});
+  }
+  // Batch clock pulses like RtMidi. Their logical timestamps retain the
+  // interval even when the audio callback receives several together.
+  std::size_t next=0;
+  int rejoins=0, joins=0;
+  for (int begin=0; begin<385000; begin+=block) {
+    const std::size_t first=next;
+    while (next<trace.size() && trace[next].frame<=begin) ++next;
+    for (std::size_t i=first; i<next; ++i) {
+      const auto pulse=trace[i];
+      const auto stamp=pulse.frame/rate;
+      if (pulse.beat) clock.marker(pulse.beat,16,stamp);
+      if (clock.pulse(stamp,begin-block*0.5-(trace[next-1].frame-pulse.frame),begin,rate))
+        ++rejoins;
+    }
+    const auto join=clock.takeJoin(begin,begin+block,rate);
+    if (join.beat) {
+      assert(join.beat==6);
+      assert(join.frame>=begin && join.frame<begin+block);
+      if (std::abs(join.frame-(start+24000))>=240)
+        std::fprintf(stderr,"join frame %.0f, expected %d\n",join.frame,start+24000);
+      assert(std::abs(join.frame-(start+24000))<240); // under 5 ms
+      assert(std::abs(clock.tickRate(join.frame,rate,1.0)-48.0)<1.0);
+      ++joins;
+    }
+  }
+  assert(joins==1 && rejoins==1); // no restart at beat 1 or after dropped pulse
+  assert(clock.expired(400000,rate,block));
+
+  clock.reset();
+  // Mixxx moves from 120 to 133.3 BPM while already locked.
+  for (int i=0; i<=144; ++i) {
+    const int frame=i<96 ? i*1000 : 95000+(i-95)*900;
+    const int markerBeat=(i/24)%16+1;
+    if (i%24==0) clock.marker(markerBeat,16,frame/rate);
+    assert(clock.pulse(frame/rate,frame,frame,rate)==(i==0));
+    clock.takeJoin(frame,frame+1,rate);
+  }
+  const double newRate=clock.tickRate(95000+49*900,rate,1.0);
+  assert(newRate>50.0 && newRate<57.0);
+
+  // A fresh anchor can rejoin mid-cycle, still with no MIDI Start.
+  clock.reset();
+  clock.marker(11,16,0.0);
+  assert(clock.pulse(0.0,0.0,0.0,rate));
+  for (int i=1; i<24; ++i) assert(!clock.pulse(i/48.0,i*1000,i*1000,rate));
+  assert(clock.takeJoin(23900,24100,rate).beat==12);
+
+  // The display reports the incoming tempo, independent of phase correction.
+  clock.reset();
+  assert(clock.bpm()==0.0);
+  constexpr double target=142.37;
+  for (int i=0; i<128; ++i) {
+    const double timestamp=i*60.0/(target*24.0);
+    clock.pulse(timestamp,timestamp*rate,timestamp*rate,rate);
+    if (i==0) assert(clock.bpm()==0.0);
+  }
+  assert(std::abs(clock.bpm()-target)<0.001);
+  clock.reset();
+  assert(clock.bpm()==0.0);
+}

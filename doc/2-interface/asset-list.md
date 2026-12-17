@@ -4,6 +4,26 @@ an "asset" refers to an instrument, wavetable or sample.
 
 ## instrument list
 
+**My Instruments**, next to the MOD library, is shared across songs.
+Right-click a song instrument or sample and choose **Add to My Instruments**.
+Samples are converted to playable instruments without editing the current song.
+Library entries are separate `.fui` files in the user's Furnace config folder
+under `my-instruments`, with referenced sample or wavetable data embedded.
+Double-click an entry or choose **Load into song** from its context menu to
+add and select a copy in the current song. Saving another entry with the
+same name creates a separate file.
+
+Use **+ Folder** next to **Refresh** to create a category on disk. The list
+can show **All categories**, **Uncategorized** (the library root), or one
+folder. Right-click a library entry and choose **Move to category** to
+relocate its file without replacing an existing instrument. New
+instruments start in **Uncategorized**; use **Refresh** after making
+changes in a file manager.
+
+**Rename…** changes the filename in the current folder without rewriting the
+instrument or replacing an existing file. The library and newly imported
+copies use the filename without `.fui` as the instrument name.
+
 ![instruments window](instruments.png)
 
 this window displays the list of instruments. each entry contains an icon representing an instrument's type and its name.

@@ -34,6 +34,8 @@
 #include <inttypes.h>
 #endif
 #include <initializer_list>
+#include <deque>
+#include <atomic>
 #include <future>
 #include <memory>
 #include <tuple>
@@ -743,6 +745,7 @@ enum FurnaceGUIWarnings {
   GUI_WARN_OPEN,
   GUI_WARN_OPEN_BACKUP,
   GUI_WARN_OPEN_DROP,
+  GUI_WARN_OPEN_REMIX,
   GUI_WARN_RESET_LAYOUT,
   GUI_WARN_RESET_COLORS,
   GUI_WARN_RESET_KEYBINDS,
@@ -756,6 +759,7 @@ enum FurnaceGUIWarnings {
   GUI_WARN_IMPORT,
   GUI_WARN_NPR,
   GUI_WARN_QUIT_SETTINGS,
+  GUI_WARN_REMIX,
   GUI_WARN_GENERIC
 };
 
@@ -1143,9 +1147,11 @@ struct UndoRegion {
     UndoRegionPoint():
       ord(-1), x(-1), y(-1) {}
   } begin, end;
-  UndoRegion(int o0, int x0, int y0, int o1, int x1, int y1):
+  bool includeHiddenRows=false;
+  UndoRegion(int o0, int x0, int y0, int o1, int x1, int y1, bool hiddenRows=false):
     begin(o0,x0,y0),
-    end(o1,x1,y1) {}
+    end(o1,x1,y1),
+    includeHiddenRows(hiddenRows) {}
   UndoRegion():
     begin(),
     end() {}
@@ -1810,6 +1816,13 @@ class FurnaceGUI {
 
   String workingDir, fileName, clipboard, warnString, errorString, lastError, curFileName, nextFile, sysSearchQuery, newSongQuery, paletteQuery, sampleBankSearchQuery;
   String workingDirSong, workingDirIns, workingDirWave, workingDirSample, workingDirAudioExport;
+  String modLibraryDir, modLibraryScannedDir, modLibraryError;
+  std::vector<String> modLibraryFiles;
+  bool modLibraryScanned=false;
+  std::vector<String> myInstrumentFiles, myInstrumentFolders;
+  String myInstrumentFilter, newInstrumentFolder;
+  String renameInstrumentEntry, newInstrumentName;
+  bool myInstrumentsScanned=false, myInstrumentsScanOK=false;
   String workingDirVGMExport, workingDirS98Export, workingDirROMExport;
   String workingDirFont, workingDirColors, workingDirKeybinds;
   String workingDirLayout, workingDirROM, workingDirMusic, workingDirTest;
@@ -2031,6 +2044,7 @@ class FurnaceGUI {
     bool insertBehavior;
     bool pullDeleteRow;
     bool noDMFCompat;
+    bool recordKeyboardNoteOff;
     bool removeInsOff;
     bool removeVolOff;
     bool insTypeMenu;
@@ -2282,6 +2296,7 @@ class FurnaceGUI {
       insertBehavior(true),
       pullDeleteRow(true),
       noDMFCompat(false),
+      recordKeyboardNoteOff(false),
       removeInsOff(false),
       removeVolOff(false),
       insTypeMenu(true),
@@ -2673,6 +2688,32 @@ class FurnaceGUI {
   bool samplePreviewOn;
   SDL_Scancode samplePreviewKey;
   int samplePreviewNote;
+
+  struct LiveKeyPosition {
+    Uint32 timestamp, window, type;
+    SDL_Scancode key;
+    int order=0, row=0, ticks=0, speed=0;
+  };
+  struct RecordedKey {
+    SDL_Scancode key;
+    size_t subsong;
+    int pattern, row;
+  };
+  std::mutex liveKeyLock;
+  std::deque<LiveKeyPosition> liveKeyPositions;
+  std::map<int,RecordedKey> recordedKeys;
+  std::atomic<int> keyboardGate[DIV_MAX_CHANS];
+  std::atomic<int> keyboardVolume[DIV_MAX_CHANS];
+  std::atomic<int> liveActiveChannel{-1};
+  std::atomic<DivInstrument*> liveInstruments[DIV_MAX_CHANS];
+  int liveKeyboardChannel() const;
+  int liveInstrumentIndex(int channel) const;
+  void selectLiveInstrument(int index);
+  void clearLiveInstruments();
+  void pruneLiveInstruments();
+  bool takeLiveKeyPosition(const SDL_KeyboardEvent& ev, LiveKeyPosition& pos);
+  void recordKeyRelease(const SDL_KeyboardEvent& ev, const LiveKeyPosition* pos);
+  int keyboardGateTicks(int channel);
 
   // SDL_Scancode,int
   std::map<int,int> noteKeys;
@@ -3323,6 +3364,9 @@ class FurnaceGUI {
   void drawSpeed(bool asChild=false);
   void drawGrooves();
   void drawOrders();
+  void clearPatternAt(int order, int channel);
+  void selectPatternAt(int historyOrder, int i, int selectedPattern, bool copyPattern);
+  void patternSlots(int i, int currentPattern, bool* usedPatterns, int& previousPattern, int& nextPattern, bool& append, int& blankPattern);
   void drawPattern();
   void drawPatternNew();
   void drawInsList(bool asChild=false);
@@ -3330,6 +3374,11 @@ class FurnaceGUI {
   void drawWaveList(bool asChild=false);
   void drawWaveEdit();
   void drawSampleList(bool asChild=false);
+  void drawModLibrary();
+  void drawMyInstruments();
+  void addMyInstrument(DivInstrument& instrument);
+  void addMySample(int sample);
+  void loadMyInstrument(const String& path);
   void drawSampleEdit();
   void drawSampleWarning(DivSample* sample, int index, String &warnLoop, String &warnLoopMode, String &warnLoopPos, String &warnLoopStart, String &warnLoopEnd, String &warnLength, String &warnRate);
   void drawMixer();
@@ -3353,6 +3402,8 @@ class FurnaceGUI {
   void drawDebug();
   void drawCSPlayer();
   void drawNewSong();
+  void requestRemix();
+  void remixCurrentSong();
   void drawPalette();
   void drawExport();
   void drawLog();
@@ -3450,7 +3501,7 @@ class FurnaceGUI {
   void doDrag(bool copy=false);
   void editOptions(bool topMenu);
   DivSystem systemPicker(bool fullWidth);
-  void noteInput(int num, int key, int vol=-1, int chanOff=0);
+  void noteInput(int num, int key, int vol=-1, int chanOff=0, const LiveKeyPosition* pos=nullptr, bool keyboard=false);
   void rawFreqInput(int num);
   void valueInput(int num, bool direct=false, int target=-1);
   KlattschCell klattschCellAtCursor();
@@ -3478,10 +3529,10 @@ class FurnaceGUI {
   void stop();
   void endIntroTune();
 
-  void previewNote(int refChan, int note, bool autoNote=false);
+  void previewNote(int refChan, int note, bool fixedChannel=false);
   void stopPreviewNote(SDL_Scancode scancode, bool autoNote=false);
 
-  void keyDown(SDL_Event& ev);
+  void keyDown(SDL_Event& ev, const LiveKeyPosition* pos);
   void keyUp(SDL_Event& ev);
 
   void pointDown(int x, int y, int button);
@@ -3490,9 +3541,9 @@ class FurnaceGUI {
 
   void openFileDialog(FurnaceGUIFileDialogs type);
   int save(String path, int dmfVersion);
-  int load(String path);
+  int load(String path, bool remix=false);
   int loadStream(String path);
-  void openRecentFile(String path);
+  void openSongFile(String path, bool remix=false);
   void pushRecentFile(String path);
   void pushRecentSys(const char* path);
   void exportAudio(String path, DivAudioExportModes mode);

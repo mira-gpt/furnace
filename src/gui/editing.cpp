@@ -78,9 +78,10 @@ void FurnaceGUI::prepareUndo(ActionType action, UndoRegion region) {
     if (region.end.x<0) region.end.x=0;
     if (region.end.x>=e->getTotalChannelCount()) region.end.x=e->getTotalChannelCount()-1;
     if (region.begin.y<0) region.begin.y=0;
-    if (region.begin.y>=e->curSubSong->patLen) region.begin.y=e->curSubSong->patLen-1;
+    const int rowCount=region.includeHiddenRows?DIV_MAX_ROWS:e->curSubSong->patLen;
+    if (region.begin.y>=rowCount) region.begin.y=rowCount-1;
     if (region.end.y<0) region.end.y=0;
-    if (region.end.y>=e->curSubSong->patLen) region.end.y=e->curSubSong->patLen-1;
+    if (region.end.y>=rowCount) region.end.y=rowCount-1;
   }
 
   switch (action) {
@@ -165,15 +166,16 @@ void FurnaceGUI::makeUndo(ActionType action, UndoRegion region) {
     if (region.end.x<0) region.end.x=0;
     if (region.end.x>=e->getTotalChannelCount()) region.end.x=e->getTotalChannelCount()-1;
     if (region.begin.y<0) region.begin.y=0;
-    if (region.begin.y>=e->curSubSong->patLen) region.begin.y=e->curSubSong->patLen-1;
+    const int rowCount=region.includeHiddenRows?DIV_MAX_ROWS:e->curSubSong->patLen;
+    if (region.begin.y>=rowCount) region.begin.y=rowCount-1;
     if (region.end.y<0) region.end.y=0;
-    if (region.end.y>=e->curSubSong->patLen) region.end.y=e->curSubSong->patLen-1;
+    if (region.end.y>=rowCount) region.end.y=rowCount-1;
   }
 
   switch (action) {
     case GUI_UNDO_CHANGE_ORDER:
       for (int i=0; i<DIV_MAX_CHANS; i++) {
-        for (int j=0; j<128; j++) {
+        for (int j=0; j<MIN(DIV_MAX_PATTERNS,MAX(oldOrdersLen,e->curSubSong->ordersLen)); j++) {
           if (oldOrders.ord[i][j]!=e->curOrders->ord[i][j]) {
             s.ord.push_back(UndoOrderData(subSong,i,j,oldOrders.ord[i][j],e->curOrders->ord[i][j]));
           }
@@ -373,38 +375,41 @@ void FurnaceGUI::doDelete() {
   prepareUndo(GUI_UNDO_PATTERN_DELETE);
   curNibble=0;
 
-  int iCoarse=selStart.xCoarse;
-  int iFine=selStart.xFine;
-  for (; iCoarse<=selEnd.xCoarse; iCoarse++) {
-    if (!e->curSubSong->chanShow[iCoarse]) continue;
-    for (; iFine<3+e->curPat[iCoarse].effectCols*2 && (iCoarse<selEnd.xCoarse || iFine<=selEnd.xFine); iFine++) {
-      int jOrder=selStart.order;
-      int j=selStart.y;
-      maskOut(opMaskDelete,iFine);
-      resetTouches;
-      for (; jOrder<=selEnd.order; jOrder++) {
-        DivPattern* pat=e->curPat[iCoarse].getPattern(e->curOrders->ord[iCoarse][jOrder],true);
-        for (; j<e->curSubSong->patLen && (j<=selEnd.y || jOrder<selEnd.order); j++) {
-          touch(jOrder,j);
-          if (iFine==0) {
-            if (selStart.y==selEnd.y && selStart.order==selEnd.order) pat->newData[j][DIV_PAT_INS]=-1;
-            pat->newData[j][DIV_PAT_NOTE_BUFFER]=-1;
-            pat->newData[j][DIV_PAT_RAW0]=-1;
-            pat->newData[j][DIV_PAT_RAW1]=-1;
-            pat->newData[j][DIV_PAT_RAW2]=-1;
-            pat->newData[j][DIV_PAT_RAW3]=-1;
-          }
-          pat->newData[j][iFine]=-1;
+  e->lockEngine([this]() {
+    int iCoarse=selStart.xCoarse;
+    int iFine=selStart.xFine;
+    for (; iCoarse<=selEnd.xCoarse; iCoarse++) {
+      if (!e->curSubSong->chanShow[iCoarse]) continue;
+      for (; iFine<3+e->curPat[iCoarse].effectCols*2 && (iCoarse<selEnd.xCoarse || iFine<=selEnd.xFine); iFine++) {
+        int jOrder=selStart.order;
+        int j=selStart.y;
+        maskOut(opMaskDelete,iFine);
+        resetTouches;
+        for (; jOrder<=selEnd.order; jOrder++) {
+          DivPattern* pat=e->curPat[iCoarse].getPattern(e->curOrders->ord[iCoarse][jOrder],true);
+          for (; j<e->curSubSong->patLen && (j<=selEnd.y || jOrder<selEnd.order); j++) {
+            touch(jOrder,j);
+            if (iFine==0) {
+              e->cutDeletedPatternNoteNoLock(iCoarse,jOrder,j,pat->newData[j][DIV_PAT_NOTE]);
+              if (selStart.y==selEnd.y && selStart.order==selEnd.order) pat->newData[j][DIV_PAT_INS]=-1;
+              pat->newData[j][DIV_PAT_NOTE_BUFFER]=-1;
+              pat->newData[j][DIV_PAT_RAW0]=-1;
+              pat->newData[j][DIV_PAT_RAW1]=-1;
+              pat->newData[j][DIV_PAT_RAW2]=-1;
+              pat->newData[j][DIV_PAT_RAW3]=-1;
+            }
+            pat->newData[j][iFine]=-1;
 
-          if (selStart.y==selEnd.y && selStart.order==selEnd.order && DIV_PAT_IS_EFFECT(iFine) && settings.effectDeletionAltersValue) {
-            pat->newData[j][iFine+1]=-1;
+            if (selStart.y==selEnd.y && selStart.order==selEnd.order && DIV_PAT_IS_EFFECT(iFine) && settings.effectDeletionAltersValue) {
+              pat->newData[j][iFine+1]=-1;
+            }
           }
+          j=0;
         }
-        j=0;
       }
+      iFine=0;
     }
-    iFine=0;
-  }
+  });
 
   makeUndo(GUI_UNDO_PATTERN_DELETE);
 }

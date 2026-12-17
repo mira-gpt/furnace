@@ -174,6 +174,7 @@ void FurnaceGUI::doAction(int what) {
       break;
     case GUI_ACTION_TOGGLE_EDIT:
       edit=!edit;
+      if (edit) nextWindow=GUI_WINDOW_PATTERN;
       break;
     case GUI_ACTION_METRONOME:
       e->setMetronome(!e->getMetronome());
@@ -878,6 +879,11 @@ void FurnaceGUI::doAction(int what) {
       break;
     case GUI_ACTION_INS_LIST_DELETE:
       if (curIns>=0 && curIns<(int)e->song.ins.size()) {
+        for (auto& instrument: liveInstruments) {
+          if (instrument.load(std::memory_order_relaxed)==e->song.ins[curIns]) {
+            instrument.store(nullptr,std::memory_order_relaxed);
+          }
+        }
         e->delInstrument(curIns);
         wantScrollListIns=true;
         MARK_MODIFIED;

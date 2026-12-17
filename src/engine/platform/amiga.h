@@ -56,6 +56,7 @@ class DivPlatformAmiga: public DivDispatch {
   Channel chan[4];
   DivDispatchOscBuffer* oscBuf[4];
   bool isMuted[4];
+  unsigned char patternVolume[4]={100,100,100,100};
   bool bypassLimits;
   bool amigaModel;
   bool filterOn;
@@ -153,6 +154,7 @@ class DivPlatformAmiga: public DivDispatch {
     void forceIns();
     void tick(bool sysTick=true);
     void muteChannel(int ch, bool mute);
+    void setPatternVolume(int ch, unsigned char percent) { patternVolume[ch]=percent; }
     int getOutputCount();
     bool keyOffAffectsArp(int ch);
     bool hasAcquireDirect();

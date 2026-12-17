@@ -140,7 +140,8 @@ bool TAMidiInRtMidi::init() {
   if (port!=NULL) return true;
   try {
     port=new RtMidiIn;
-    port->ignoreTypes(false,true,true);
+    // Keep clock timestamps; the engine consumes these only in external-clock mode.
+    port->ignoreTypes(false,false,true);
   } catch (RtMidiError& e) {
     logW("could not initialize RtMidi in! %s",e.what());
     return false;

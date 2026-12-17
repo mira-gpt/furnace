@@ -207,6 +207,7 @@ void FurnaceGUI::syncSettings() {
 
   e->setMidiDirect(midiMap.directChannel);
   e->setMidiDirectProgram(midiMap.directChannel && midiMap.directProgram);
+  e->setMidiClockFollow(midiMap.midiClock);
   e->setMidiVolExp(midiMap.volExp);
   e->setMetronomeVol(((float)settings.metroVol)/100.0f);
   e->setSamplePreviewVol(((float)settings.sampleVol)/100.0f);
@@ -256,6 +257,7 @@ void FurnaceGUI::commitSettings() {
 
   midiMap.compile();
   midiMap.write(e->getConfigPath()+DIR_SEPARATOR_STR+"midiIn_"+stripName(settings.midiInDevice)+".cfg");
+  if (!quit) e->setMidiClockFollow(midiMap.midiClock);
 
   e->saveConf();
 

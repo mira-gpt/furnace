@@ -91,6 +91,71 @@ void FurnaceGUI::popPartBlend() {
   rend->setBlendMode(GUI_BLEND_MODE_BLEND);
 }
 
+void FurnaceGUI::clearPatternAt(int order, int channel) {
+  const int chans=e->getTotalChannelCount();
+  const int firstChannel=channel<0?0:channel;
+  const int lastChannel=channel<0?chans-1:channel;
+  const UndoRegion region(order,firstChannel,0,order,lastChannel,DIV_MAX_ROWS-1,true);
+  prepareUndo(GUI_UNDO_PATTERN_DELETE,region);
+  e->lockEngine([this,order,firstChannel,lastChannel,channel]() {
+    int playingOrder, playingRow;
+    e->getPlayPos(playingOrder,playingRow);
+    for (int ch=firstChannel; ch<=lastChannel; ch++) {
+      DivPattern* pat=e->curPat[ch].data[e->curOrders->ord[ch][order]];
+      if (pat!=NULL) {
+        if (channel>=0 && playingRow>=0 && playingRow<DIV_MAX_ROWS) {
+          e->cutDeletedPatternNoteNoLock(ch,order,playingRow,pat->newData[playingRow][DIV_PAT_NOTE]);
+        }
+        pat->clear();
+      }
+    }
+  });
+  makeUndo(GUI_UNDO_PATTERN_DELETE,region);
+}
+
+void FurnaceGUI::selectPatternAt(int historyOrder, int i, int selectedPattern, bool copyPattern) {
+  const int currentPattern=e->curOrders->ord[i][historyOrder];
+  if (selectedPattern!=currentPattern) {
+    prepareUndo(GUI_UNDO_CHANGE_ORDER);
+    e->lockEngine([this,i,historyOrder,selectedPattern,currentPattern,copyPattern]() {
+      DivPattern* source=e->curPat[i].getPattern(currentPattern,true);
+      DivPattern* target=e->curPat[i].getPattern(selectedPattern,true);
+      if (copyPattern) source->copyOn(target);
+      e->curOrders->ord[i][historyOrder]=(unsigned char)selectedPattern;
+    });
+    makeUndo(GUI_UNDO_CHANGE_ORDER);
+    // A live swap can leave the old slot unreferenced. Keep it when
+    // saving the song, including intentionally empty history slots.
+    settings.saveUnusedPatterns=true;
+    e->setConf("saveUnusedPatterns",1);
+  }
+}
+
+void FurnaceGUI::patternSlots(int i, int currentPattern, bool* usedPatterns, int& previousPattern, int& nextPattern, bool& append, int& blankPattern) {
+  for (int ord=0; ord<e->curSubSong->ordersLen; ord++) {
+    usedPatterns[e->curOrders->ord[i][ord]]=true;
+  }
+  for (int slot=0; slot<DIV_MAX_PATTERNS; slot++) {
+    usedPatterns[slot]|=e->curPat[i].data[slot]!=NULL;
+  }
+  previousPattern=currentPattern-1;
+  while (previousPattern>=0 && !usedPatterns[previousPattern]) previousPattern--;
+  nextPattern=currentPattern+1;
+  while (nextPattern<DIV_MAX_PATTERNS && !usedPatterns[nextPattern]) nextPattern++;
+  append=nextPattern==DIV_MAX_PATTERNS && currentPattern+1<DIV_MAX_PATTERNS;
+  if (append) nextPattern=currentPattern+1;
+  blankPattern=DIV_MAX_PATTERNS;
+  while (blankPattern>0 && !usedPatterns[blankPattern-1]) blankPattern--;
+  if (blankPattern==DIV_MAX_PATTERNS) {
+    for (int slot=0; slot<DIV_MAX_PATTERNS; slot++) {
+      if (!usedPatterns[slot]) {
+        blankPattern=slot;
+        break;
+      }
+    }
+  }
+}
+
 void FurnaceGUI::drawPattern() {
   if (nextWindow==GUI_WINDOW_PATTERN) {
     patternOpen=true;
@@ -98,8 +163,19 @@ void FurnaceGUI::drawPattern() {
     nextWindow=GUI_WINDOW_NOTHING;
   }
   if (!patternOpen) return;
+  // The range calculations below wrap rows by the pattern length. An empty
+  // or not-yet-valid subsong must not enter those loops.
+  if (!e->curSubSong || e->curSubSong->patLen<=0 || e->curSubSong->ordersLen<=0) {
+    if (ImGui::Begin("Pattern",&patternOpen,globalWinFlags,_("Pattern"))) {
+      ImGui::TextUnformatted(_("No pattern to display."));
+    }
+    ImGui::End();
+    return;
+  }
 
   bool inhibitMenu=false;
+  SelectionPoint menuTarget(-1,0,-1,-1);
+  SelectionPoint headerMenuTarget(-1,0,-1,-1);
 
   if (e->isPlaying() && followPattern) {
     if (oldRowChanged || !e->isStepping()) {
@@ -176,6 +252,13 @@ void FurnaceGUI::drawPattern() {
     char id[64];
     int firstOrd=curOrder;
     int chans=e->getTotalChannelCount();
+    bool showPatternVolume=false;
+    for (int ch=0; ch<chans; ch++) {
+      if (e->curSubSong->chanShow[ch] && e->supportsPatternVolume(ch)) {
+        showPatternVolume=true;
+        break;
+      }
+    }
 
     ImGui::PushFont(patFont);
     patLineHeight=round(ImGui::GetTextLineHeight()+2*dpiScale);
@@ -269,8 +352,8 @@ void FurnaceGUI::drawPattern() {
         }
       }
 
-      // add the pattern border size
-      size.x+=PAT_BORDER_SIZE;
+      // The history row needs three buttons and a two-digit slot field.
+      size.x=MAX(size.x,patChanX[i<<DIV_MAX_COLS_SHIFT]+5.0f*oneChar.x)+PAT_BORDER_SIZE;
 
       // populate remaining cells
       for (; now&(DIV_MAX_COLS-1); now++) {
@@ -306,6 +389,13 @@ void FurnaceGUI::drawPattern() {
     ImVec2 top=ImGui::GetCursorScreenPos();
     ImVec2 topRows=top+ImVec2(ImGui::GetScrollX(),0);
     ImVec2 topHeaders=top+ImVec2(0,ImGui::GetScrollY());
+    const ImVec2 volumePos(topRows.x+4.0f*dpiScale,topHeaders.y+2.0f*dpiScale);
+    ImGui::PushFont(mainFont);
+    const float volumeStripHeight=ImGui::GetFrameHeight()+4.0f*dpiScale;
+    ImGui::PopFont();
+    top.y+=volumeStripHeight;
+    topRows.y+=volumeStripHeight;
+    topHeaders.y+=volumeStripHeight;
     ImVec2 pos=top;
 
     // add scroll if required
@@ -366,9 +456,95 @@ void FurnaceGUI::drawPattern() {
     // drsw a background
     dl->AddRectFilled(winRect.Min,winRect.Max,ImGui::GetColorU32(uiColors[GUI_COLOR_PATTERN_BG]));
 
-    // top left button (view options)
+    ImGui::PushFont(mainFont);
+    ImGui::SetCursorScreenPos(volumePos);
+    const float toolbarGap=ImGui::GetStyle().ItemSpacing.x;
+    const float toolbarWidth=MAX(0.0f,winRect.Max.x-volumePos.x-4.0f*dpiScale-2.0f*toolbarGap);
+    const float widthScale=MIN(dpiScale,toolbarWidth/399.0f);
+    ImGui::SetNextItemWidth(MAX(1.0f,185.0f*widthScale));
+    float masterPercent=e->song.masterVol*100.0f;
+    if (ImGui::SliderFloat("##PatternMaster", &masterPercent, 0.0f, 300.0f,
+                          _("Master %.0f%%"), ImGuiSliderFlags_AlwaysClamp)) {
+      e->lockEngine([this,masterPercent]() { e->song.masterVol=masterPercent/100.0f; });
+      MARK_MODIFIED;
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("%s",_("Song master volume (shared with Mixer). 100% is unity gain."));
+      if (ImGui::IsMouseClicked(ImGuiMouseButton_Right)) inhibitMenu=true;
+    }
+    const bool externalTempo=e->getMidiNumberedSync()!=0 || e->getMidiClockFollow();
+    const bool playing=e->isPlaying();
+    const auto* sub=e->curSubSong;
+    const float bpmPerHz=calcBPM(playing ? e->getSpeeds() : sub->speeds,1.0f,
+      playing ? e->getVirtualTempoN() : sub->virtualTempoN,
+      playing ? e->getVirtualTempoD() : sub->virtualTempoD);
+    float bpm=externalTempo ? e->getMidiInputBPM() : bpmPerHz*(playing ? e->getCurHz() : sub->hz);
+    const bool waitingForClock=externalTempo && bpm<=0.0f;
+    const auto tempoTooltip=[&] {
+      if (!ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) return;
+      ImGui::SetTooltip("%s",externalTempo
+        ? waitingForClock ? _("Waiting for MIDI clock") : _("Live MIDI clock tempo; switch Sync off to edit")
+        : _("Tracker tempo in beats per minute. Adjusts the tick rate without changing the groove."));
+      if (ImGui::IsMouseClicked(ImGuiMouseButton_Right)) inhibitMenu=true;
+    };
+    const auto setTempo=[&] {
+      if (externalTempo || !std::isfinite(bpm) || bpm<=0.0f || bpmPerHz<=0.0f) return;
+      e->setSongRate(CLAMP(bpm/bpmPerHz,1.0f,999.0f));
+      recalcTimestamps=true;
+      MARK_MODIFIED;
+    };
+    ImGui::BeginDisabled(externalTempo);
+    ImGui::SameLine();
+    float tempoWidth=140.0f*widthScale;
+    const float dial=ImGui::GetFrameHeight();
+    if (tempoWidth>=dial+toolbarGap+90.0f*dpiScale) {
+      ImGui::InvisibleButton("##PatternTempoDial",ImVec2(dial,dial));
+      const bool active=ImGui::IsItemActive();
+      const bool hovered=ImGui::IsItemHovered();
+      const auto& io=ImGui::GetIO();
+      if (active && !externalTempo && io.MouseDelta.y!=0 && ImGui::IsMouseDragging(ImGuiMouseButton_Left,0.0f)) {
+        const float delta=-io.MouseDelta.y*(io.KeyShift?0.01f:0.25f)/dpiScale;
+        bpm=CLAMP(bpm+delta,20.0f,400.0f);
+        setTempo();
+      }
+      const ImVec2 center=ImGui::GetItemRectMin()+ImVec2(dial*0.5f,dial*0.5f);
+      dl->AddCircleFilled(center,dial*0.46f,ImGui::GetColorU32(active?ImGuiCol_FrameBgActive:
+        hovered?ImGuiCol_FrameBgHovered:ImGuiCol_FrameBg));
+      if (!waitingForClock) {
+        const float angle=IM_PI*(0.75f+1.5f*CLAMP((bpm-20.0f)/380.0f,0.0f,1.0f));
+        dl->AddLine(center,center+ImVec2(cosf(angle),sinf(angle))*(dial*0.39f),
+          ImGui::GetColorU32(ImGuiCol_Text),2.0f*dpiScale);
+      }
+      if (hovered) ImGui::SetTooltip("%s",_("Drag up/down to adjust BPM. Hold Shift for fine adjustment."));
+      if (externalTempo) tempoTooltip();
+      tempoWidth-=dial+toolbarGap;
+      ImGui::SameLine();
+    }
+    ImGui::SetNextItemWidth(MAX(1.0f,tempoWidth));
+    if (ImGui::SliderFloat("##PatternTempo", &bpm, 20.0f, 400.0f,
+                          waitingForClock ? _("BPM —") : _("BPM %.2f"), ImGuiSliderFlags_AlwaysClamp)) {
+      setTempo();
+    }
+    tempoTooltip();
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(MAX(1.0f,74.0f*widthScale));
+    if (externalTempo) {
+      char bpmText[24]="—";
+      if (!waitingForClock) snprintf(bpmText,sizeof(bpmText),"%.2f",bpm);
+      ImGui::InputText("##PatternTempoInput",bpmText,sizeof(bpmText),ImGuiInputTextFlags_ReadOnly);
+    } else if (ImGui::InputFloat("##PatternTempoInput",&bpm,0.0f,0.0f,"%.2f",
+                               ImGuiInputTextFlags_EnterReturnsTrue)) {
+      setTempo();
+    }
+    tempoTooltip();
+    ImGui::EndDisabled();
+    ImGui::PopFont();
+
+    // Frozen toolbar above the row numbers.
+    const float rowToolWidth=sizeRows.x*0.5f;
+    const float rowToolHeight=patLineHeight+1.0f*dpiScale;
     ImGui::SetCursorScreenPos(ImVec2(topRows.x,topHeaders.y));
-    if (ImGui::Selectable(" ++###ExtraChannelButtons",false,ImGuiSelectableFlags_NoPadWithHalfSpacing,ImVec2(sizeRows.x,patLineHeight+1.0f*dpiScale))) {
+    if (ImGui::Selectable("++###ExtraChannelButtons",false,ImGuiSelectableFlags_NoPadWithHalfSpacing,ImVec2(rowToolWidth,rowToolHeight))) {
       ImGui::OpenPopup("PatternOpt");
     }
     if (ImGui::IsItemHovered() && !mobileUI) {
@@ -381,8 +557,51 @@ void FurnaceGUI::drawPattern() {
       e->getCommandStream(cmdStream);
       cmdStream.clear();
     }
+    ImGuiStorage* toolsState=ImGui::GetStateStorage();
+    const ImGuiID deleteOrderId=ImGui::GetID("DeletePatternOrder");
+    const ImGuiID deleteSubSongId=ImGui::GetID("DeletePatternSubSong");
+    const ImGuiID deleteChannelId=ImGui::GetID("DeletePatternChannel");
+    const ImGuiID deleteSlotId=ImGui::GetID("DeletePatternSlot");
+    ImGui::SetCursorScreenPos(ImVec2(topRows.x+rowToolWidth,topHeaders.y));
+    ImGui::PushFont(mainFont);
+    if (ImGui::Selectable(ICON_FA_TRASH "##DeletePattern",false,ImGuiSelectableFlags_NoPadWithHalfSpacing,ImVec2(sizeRows.x-rowToolWidth,rowToolHeight))) {
+      toolsState->SetInt(deleteOrderId,curOrder);
+      toolsState->SetInt(deleteSubSongId,(int)e->getCurrentSubSong());
+      toolsState->SetInt(deleteChannelId,-1);
+      ImGui::OpenPopup("Delete Pattern");
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s",_("Delete Pattern"));
+    ImGui::PopFont();
+
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,origWinPadding);
     ImGui::PushFont(mainFont);
+    if (ImGui::BeginPopupModal("Delete Pattern",NULL,ImGuiWindowFlags_AlwaysAutoResize|ImGuiWindowFlags_NoSavedSettings)) {
+      const int order=toolsState->GetInt(deleteOrderId,-1);
+      const int channel=toolsState->GetInt(deleteChannelId,-1);
+      const bool valid=toolsState->GetInt(deleteSubSongId,-1)==(int)e->getCurrentSubSong() &&
+        order>=0 && order<e->curSubSong->ordersLen &&
+        (channel<0 || (channel<chans &&
+          e->curOrders->ord[channel][order]==toolsState->GetInt(deleteSlotId,-1)));
+      if (!valid) {
+        ImGui::CloseCurrentPopup();
+      } else {
+        if (channel<0) {
+          ImGui::Text(_("Delete the pattern data at order %02X?"),order);
+          ImGui::TextUnformatted(_("This clears all channels without removing the order.\nOther orders sharing these patterns will also be affected. You can undo this."));
+        } else {
+          ImGui::Text(_("Clear pattern %02X on %s?"),e->curOrders->ord[channel][order],e->getChannelName(channel));
+          ImGui::TextUnformatted(_("Only this channel is affected. Other orders using this slot will also be cleared.\nYou can undo this."));
+        }
+        if (ImGui::Button(channel<0?_("Delete Pattern"):_("Clear Channel Pattern"))) {
+          clearPatternAt(order,channel);
+          ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button(_("Cancel")) || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+        ImGui::SetItemDefaultFocus();
+      }
+      ImGui::EndPopup();
+    }
     if (ImGui::BeginPopup("PatternOpt",ImGuiWindowFlags_NoMove|ImGuiWindowFlags_AlwaysAutoResize|ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_NoSavedSettings)) {
       ImGui::Text(_("Options:"));
       ImGui::Indent();
@@ -540,6 +759,9 @@ void FurnaceGUI::drawPattern() {
         if ((!patExtraButtons && !patChannelNames && !patChannelHints) || settings.channelVolStyle!=0) ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,ImVec2(0.0f,0.0f));
 
         ImGui::PushID(2048+i);
+        bool splitNameHovered=false;
+        bool splitNameClicked=false;
+        ImRect liveMark=rectHeader;
         switch (settings.channelStyle) {
           case 0: // classic
             ImGui::ItemSize(sizeHeader,ImGui::GetStyle().FramePadding.y);
@@ -603,6 +825,9 @@ void FurnaceGUI::drawPattern() {
             ImGui::Dummy(ImVec2(1.0f,2.0f*dpiScale));
             //ImGui::SetCursorPosX(minLabelArea.x);
             ImGui::TextNoHashHide("%s",chanID);
+            splitNameHovered=ImGui::IsItemHovered();
+            splitNameClicked=ImGui::IsItemClicked(ImGuiMouseButton_Left);
+            liveMark=ImRect(ImGui::GetItemRectMin(),ImGui::GetItemRectMax());
             ImGui::SameLine();
             ImGui::PushFont(mainFont);
             ImGui::SmallButton(muted?ICON_FA_VOLUME_OFF:ICON_FA_VOLUME_UP);
@@ -656,8 +881,37 @@ void FurnaceGUI::drawPattern() {
 
         if ((!patExtraButtons && !patChannelNames && !patChannelHints) || settings.channelVolStyle!=0) ImGui::PopStyleVar();
 
-        if (displayTooltip && ImGui::IsItemHovered() && !mobileUI) {
-          ImGui::SetTooltip("%s",e->getChannelName(i));
+        const bool splitHeader=settings.channelStyle==3;
+        const bool nameHovered=splitHeader ? splitNameHovered : ImGui::IsItemHovered();
+        const bool nameClicked=splitHeader ? splitNameClicked : ImGui::IsItemClicked(ImGuiMouseButton_Left);
+        const bool shift=ImGui::GetIO().KeyShift;
+        const bool liveClick=mobileUI
+          ? nameHovered && ImGui::IsMouseReleased(ImGuiMouseButton_Left) && !ImGui::WasInertialScroll() && soloChan!=i
+          : nameClicked && !shift;
+        if (liveClick) {
+          const bool editClick=!mobileUI && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
+          const int active=!editClick && liveKeyboardChannel()==i ? -1 : i;
+          liveActiveChannel.store(active,std::memory_order_relaxed);
+          if (active>=0) {
+            cursor.xCoarse=i;
+            cursor.xFine=0;
+            selStart=selEnd=cursor;
+            curNibble=0;
+            selectLiveInstrument(liveInstrumentIndex(i));
+            if (editClick) {
+              if (!edit) doAction(GUI_ACTION_TOGGLE_EDIT);
+              else nextWindow=GUI_WINDOW_PATTERN;
+            }
+          }
+        }
+        if (liveKeyboardChannel()==i) {
+          dl->AddRect(liveMark.Min,liveMark.Max,ImGui::GetColorU32(uiColors[GUI_COLOR_ACCENT_PRIMARY]),0.0f,2.0f*dpiScale);
+        }
+        if (nameHovered && !mobileUI &&
+            (displayTooltip || ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal) || splitHeader)) {
+          ImGui::SetTooltip("%s\n%s\n%s",e->getChannelName(i),liveKeyboardChannel()==i
+            ? _("Live active — click to disarm") : _("Click to arm for live keyboard input"),
+            _("Double-click to arm and enter Edit"));
         }
         if (settings.channelFont==0) ImGui::PopFont();
         if (mobileUI) {
@@ -668,15 +922,15 @@ void FurnaceGUI::drawPattern() {
               soloChan=i;
             }
             if (ImGui::IsMouseReleased(ImGuiMouseButton_Left) && !ImGui::WasInertialScroll()) {
-              if (soloChan!=i) {
+              if (soloChan!=i && splitHeader && !nameHovered) {
                 e->toggleMute(i);
-              } else {
+              } else if (soloChan==i) {
                 soloChan=-1;
               }
             }
           }
         } else {
-          if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
+          if ((splitHeader && ImGui::IsItemClicked(ImGuiMouseButton_Left)) || (shift && nameClicked)) {
             if (settings.soloAction!=1 && soloTimeout>0 && soloChan==i) {
               e->toggleSolo(i);
               soloTimeout=0;
@@ -980,8 +1234,131 @@ void FurnaceGUI::drawPattern() {
             }
           }
         }
+        // Pattern history uses the channel's native pattern slots. Only
+        // replace this channel's reference in the displayed order.
+        const int historyOrder=curOrder;
+        const int currentPattern=e->curOrders->ord[i][historyOrder];
+        bool usedPatterns[DIV_MAX_PATTERNS]={}, append;
+        int previousPattern,nextPattern,blankPattern;
+        patternSlots(i,currentPattern,usedPatterns,previousPattern,nextPattern,append,blankPattern);
+
+        const float buttonWidth=oneChar.x;
+        int selectedPattern=currentPattern;
+        bool copyPattern=false;
+        ImGui::PushID(6000+i);
+        ImGui::PushID(historyOrder);
+        ImGui::SetCursorScreenPos(ImVec2(minAreaHeader.x,ImGui::GetCursorScreenPos().y));
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,ImVec2(0.0f,0.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,ImVec2(0.0f,0.0f));
+        ImGui::BeginDisabled(previousPattern<0);
+        if (ImGui::Button("<##PreviousPattern",ImVec2(buttonWidth,0.0f))) selectedPattern=previousPattern;
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s",_("Previous pattern in this channel"));
+
+        ImGui::SameLine();
+        char slotText[3];
+        snprintf(slotText,sizeof(slotText),"%02X",(unsigned int)currentPattern);
+        ImGui::SetNextItemWidth(sizeHeader.x-3.0f*buttonWidth);
+        if (ImGui::InputText("##PatternSlot",slotText,sizeof(slotText),ImGuiInputTextFlags_CharsHexadecimal|ImGuiInputTextFlags_CharsUppercase|ImGuiInputTextFlags_AutoSelectAll|ImGuiInputTextFlags_EnterReturnsTrue) && slotText[0]) {
+          const int slot=(int)strtol(slotText,NULL,16);
+          if (usedPatterns[slot]) selectedPattern=slot;
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s",_("Select an existing pattern (hex), then press Enter. Right-click for pattern actions."));
+        if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
+          headerMenuTarget=SelectionPoint(i,0,0,historyOrder);
+        }
+
+        ImGui::SameLine();
+        ImGui::BeginDisabled(nextPattern>=DIV_MAX_PATTERNS);
+        if (ImGui::Button(">##NextPattern",ImVec2(buttonWidth,0.0f))) {
+          selectedPattern=nextPattern;
+          copyPattern=append;
+        }
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s",append?_("Copy this pattern to a new slot"):_("Next pattern in this channel"));
+
+        ImGui::SameLine();
+        ImGui::BeginDisabled(blankPattern>=DIV_MAX_PATTERNS);
+        if (ImGui::Button("+##BlankPattern",ImVec2(buttonWidth,0.0f))) selectedPattern=blankPattern;
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s",_("Create a blank pattern in this channel"));
+        ImGui::PopStyleVar(2);
+        ImGui::PopID();
+        ImGui::PopID();
+
+        selectPatternAt(historyOrder,i,selectedPattern,copyPattern);
+        if (showPatternVolume) {
+          const int slot=e->curOrders->ord[i][historyOrder];
+          int percent=e->curPat[i].getPattern(slot,false)->volumePercent;
+          ImGui::SetCursorScreenPos(ImVec2(minAreaHeader.x,ImGui::GetCursorScreenPos().y));
+          ImGui::PushID(7000+i);
+          ImGui::PushID(historyOrder*DIV_MAX_PATTERNS+slot);
+          ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,ImVec2(0.0f,1.0f*dpiScale));
+          ImGui::SetNextItemWidth(sizeHeader.x);
+          ImGui::BeginDisabled(!e->supportsPatternVolume(i));
+          if (ImGui::SliderInt("##PatternVolume",&percent,0,100,"%d%%",ImGuiSliderFlags_AlwaysClamp)) {
+            e->lockEngine([this,i,slot,percent]() {
+              e->curPat[i].getPattern(slot,true)->volumePercent=(unsigned char)percent;
+            });
+            MARK_MODIFIED;
+          }
+          ImGui::EndDisabled();
+          if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip(_("Pattern %02X volume for this channel; does not change note volumes."),slot);
+            if (ImGui::IsMouseClicked(ImGuiMouseButton_Right)) inhibitMenu=true;
+          }
+          ImGui::PopStyleVar();
+          ImGui::PopID();
+          ImGui::PopID();
+        }
+        int gate=keyboardGate[i].load(std::memory_order_relaxed);
+        ImGui::SetCursorScreenPos(ImVec2(minAreaHeader.x,ImGui::GetCursorScreenPos().y));
+        ImGui::PushID(8000+i);
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,ImVec2(0.0f,1.0f*dpiScale));
+        ImGui::SetNextItemWidth(sizeHeader.x);
+        if (ImGui::SliderInt("##KeyboardGate",&gate,0,15,gate==0 ? _("Gate off") : _("Gate %d"),ImGuiSliderFlags_AlwaysClamp)) {
+          keyboardGate[i].store(gate,std::memory_order_relaxed);
+        }
+        if (ImGui::IsItemHovered()) {
+          ImGui::SetTooltip("%s",_("Keyboard note cut in ticks; 0 disables it. Edit mode writes ECxx into an empty effect column."));
+        }
+        const int maxKeyboardVolume=e->supportsPatternVolume(i) ? 250 : 100;
+        int keyboardPercent=MIN(maxKeyboardVolume,keyboardVolume[i].load(std::memory_order_relaxed));
+        ImGui::SetCursorScreenPos(ImVec2(minAreaHeader.x,ImGui::GetCursorScreenPos().y));
+        ImGui::SetNextItemWidth(sizeHeader.x);
+        if (ImGui::SliderInt("##KeyboardVolume",&keyboardPercent,0,maxKeyboardVolume,_("Vol %d%%"),ImGuiSliderFlags_AlwaysClamp)) {
+          keyboardVolume[i].store(keyboardPercent,std::memory_order_relaxed);
+        }
+        if (ImGui::IsItemHovered()) {
+          ImGui::SetTooltip("%s",_("Keyboard volume relative to the channel level. Edit mode writes a value capped at the chip's maximum."));
+          if (ImGui::IsMouseClicked(ImGuiMouseButton_Right)) inhibitMenu=true;
+        }
+        const int assigned=liveInstrumentIndex(i);
+        const String instrumentLabel=assigned>=0
+          ? fmt::sprintf("%02X %s",assigned,e->song.ins[assigned]->name) : _("Current");
+        ImGui::SetCursorScreenPos(ImVec2(minAreaHeader.x,ImGui::GetCursorScreenPos().y));
+        ImGui::SetNextItemWidth(sizeHeader.x);
+        ImGui::SetNextWindowSizeConstraints(ImVec2(220.0f*dpiScale,0.0f),ImVec2(FLT_MAX,ImGui::GetFrameHeightWithSpacing()*14.0f));
+        if (ImGui::BeginCombo("##LiveInstrument",instrumentLabel.c_str())) {
+          if (ImGui::Selectable(_("Use current instrument"),assigned<0)) {
+            liveInstruments[i].store(nullptr,std::memory_order_relaxed);
+          }
+          if (assigned<0) ImGui::SetItemDefaultFocus();
+          for (int j=0; j<(int)e->song.ins.size(); ++j) {
+            const String label=fmt::sprintf("%02X %s",j,e->song.ins[j]->name);
+            if (ImGui::Selectable(label.c_str(),assigned==j)) {
+              liveInstruments[i].store(e->song.ins[j],std::memory_order_relaxed);
+              if (liveKeyboardChannel()==i) selectLiveInstrument(j);
+            }
+            if (assigned==j) ImGui::SetItemDefaultFocus();
+          }
+          ImGui::EndCombo();
+        } else if (ImGui::IsItemHovered()) {
+          ImGui::SetTooltip("%s\n%s",instrumentLabel.c_str(),_("Keyboard instrument for this channel when it is armed"));
+        }
+        ImGui::PopStyleVar();
+        ImGui::PopID();
         sizeHeaders.y=ImGui::GetCursorScreenPos().y-topHeaders.y;
-        if ((patExtraButtons || patChannelNames || patChannelHints) || settings.channelVolStyle!=0) sizeHeaders.y-=ImGui::GetStyle().ItemSpacing.y;
         ImGui::EndGroup();
       }
 
@@ -1581,6 +1958,7 @@ void FurnaceGUI::drawPattern() {
 
       // test for selection
       if (hovered) {
+        menuTarget=pointer;
         if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
           startSelection(pointer.xCoarse,pointer.xFine,pointer.y,pointer.order);
         }
@@ -2530,11 +2908,49 @@ void FurnaceGUI::drawPattern() {
   ImGui::PopStyleVar();
 
   if (patternOpen) {
-    if (!inhibitMenu && ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) ImGui::OpenPopup("patternActionMenu");
-    if (openEditMenu) ImGui::OpenPopup("patternActionMenu");
+    ImGuiStorage* state=ImGui::GetStateStorage();
+    const ImGuiID menuOrderId=ImGui::GetID("PatternActionOrder");
+    const ImGuiID menuChannelId=ImGui::GetID("PatternActionChannel");
+    const ImGuiID menuSlotId=ImGui::GetID("PatternActionSlot");
+    const ImGuiID menuSubSongId=ImGui::GetID("PatternActionSubSong");
+    const ImGuiID menuFromHeaderId=ImGui::GetID("PatternActionFromHeader");
+    const bool fromHeader=headerMenuTarget.xCoarse>=0;
+    if (fromHeader || openEditMenu ||
+        (!inhibitMenu && ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && ImGui::IsMouseClicked(ImGuiMouseButton_Right))) {
+      if (fromHeader) menuTarget=headerMenuTarget;
+      else if (openEditMenu) menuTarget=cursor;
+      const int channel=menuTarget.xCoarse;
+      const int order=menuTarget.order;
+      const bool valid=channel>=0 && channel<e->getTotalChannelCount() &&
+        order>=0 && order<e->curSubSong->ordersLen;
+      state->SetInt(menuOrderId,order);
+      state->SetInt(menuChannelId,valid?channel:-1);
+      state->SetInt(menuSlotId,valid?e->curOrders->ord[channel][order]:-1);
+      state->SetInt(menuSubSongId,(int)e->getCurrentSubSong());
+      state->SetInt(menuFromHeaderId,fromHeader?1:0);
+      ImGui::OpenPopup("patternActionMenu");
+    }
+    bool clearChannel=false;
     if (ImGui::BeginPopup("patternActionMenu",ImGuiWindowFlags_NoMove|ImGuiWindowFlags_AlwaysAutoResize|ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_NoSavedSettings)) {
-      editOptions(false);
+      const int channel=state->GetInt(menuChannelId,-1);
+      const int order=state->GetInt(menuOrderId,-1);
+      const int slot=state->GetInt(menuSlotId,-1);
+      const bool valid=state->GetInt(menuSubSongId,-1)==(int)e->getCurrentSubSong() &&
+        channel>=0 && channel<e->getTotalChannelCount() && order>=0 && order<e->curSubSong->ordersLen &&
+        e->curOrders->ord[channel][order]==slot;
+      clearChannel=ImGui::MenuItem(_("Clear Channel Pattern..."),NULL,false,valid);
+      if (!state->GetInt(menuFromHeaderId)) {
+        ImGui::Separator();
+        editOptions(false);
+      }
       ImGui::EndPopup();
+    }
+    if (clearChannel) {
+      state->SetInt(ImGui::GetID("DeletePatternOrder"),state->GetInt(menuOrderId));
+      state->SetInt(ImGui::GetID("DeletePatternChannel"),state->GetInt(menuChannelId));
+      state->SetInt(ImGui::GetID("DeletePatternSlot"),state->GetInt(menuSlotId));
+      state->SetInt(ImGui::GetID("DeletePatternSubSong"),state->GetInt(menuSubSongId));
+      ImGui::OpenPopup("Delete Pattern");
     }
   }
 

@@ -27,6 +27,8 @@
 #define _USE_MATH_DEFINES
 #include "dispatch.h"
 #include "engine.h"
+#include "platform/amiga.h"
+#include "platform/es5506.h"
 #include "workPool.h"
 #include "../ta-log.h"
 #include <math.h>
@@ -588,6 +590,33 @@ bool DivEngine::perSystemPreEffect(int ch, unsigned char effect, unsigned char e
   }
   // wouldn't this cause problems if it were to return 0?
   return dispatchCmd(DivCommand(handler.dispatchCmd,ch,val,val2));
+}
+
+bool DivEngine::supportsPatternVolume(int ch) const {
+  return ch>=0 && ch<song.chans &&
+    (song.sysOfChan[ch]==DIV_SYSTEM_AMIGA || song.sysOfChan[ch]==DIV_SYSTEM_ES5506);
+}
+
+void DivEngine::applyPatternVolume(int ch, int order) {
+  if (!supportsPatternVolume(ch)) return;
+  const int voice=song.dispatchChanOfChan[ch];
+  if (voice<0) return;
+  DivDispatch* dispatch=disCont[song.dispatchOfChan[ch]].dispatch;
+  if (!dispatch) return;
+  const int patternPercent=(order>=0 && order<curSubSong->ordersLen)
+    ? curPat[ch].getPattern(curOrders->ord[ch][order],false)->volumePercent : 100;
+  const unsigned char effective=(patternPercent*chan[ch].previewVolumePercent+50)/100;
+  if (song.sysOfChan[ch]==DIV_SYSTEM_AMIGA) {
+    static_cast<DivPlatformAmiga*>(dispatch)->setPatternVolume(voice,effective);
+  } else {
+    static_cast<DivPlatformES5506*>(dispatch)->setPatternVolume(voice,effective);
+  }
+}
+
+void DivEngine::applyPatternVolumes(int order) {
+  for (int ch=0; ch<song.chans; ch++) {
+    applyPatternVolume(ch,order);
+  }
 }
 
 // this is called by nextRow() before it calls processRow()
@@ -1697,6 +1726,18 @@ void DivEngine::processRow(int i, bool afterDelay) {
       } else if (!chan[i].noteOnInhibit) {
         // noteOnInhibit is set during live playback to prevent an extra note from playing
         // we finally send the note on command
+        if (chan[i].previewVolumePercent!=100) {
+          chan[i].previewVolumePercent=100;
+          if (supportsPatternVolume(i)) {
+            applyPatternVolume(i,whatOrder);
+          } else if (!disCont[song.dispatchOfChan[i]].dispatch->isVolGlobal()) {
+            dispatchCmd(DivCommand(DIV_CMD_VOLUME,i,chan[i].volume>>8));
+          }
+        }
+        if (chan[i].previewGateTicks>0.0) {
+          chan[i].previewGateTicks=0.0;
+          chan[i].midiNote=-1;
+        }
         dispatchCmd(DivCommand(DIV_CMD_NOTE_ON,i,chan[i].note,chan[i].volume>>8));
         chan[i].releasing=false;
         // COMPAT FLAG: reset arp position on new note
@@ -1877,6 +1918,7 @@ void DivEngine::nextRow() {
     playPosLock.unlock();
   }
 
+  applyPatternVolumes(curOrder);
   // process row pre on all channels
   for (int i=0; i<song.chans; i++) {
     // try to find pre effects
@@ -2091,7 +2133,7 @@ void DivEngine::nextRow() {
 // noAccum will prevent the playback time from increasing.
 // if inhibitLowLat is on, low-latency mode is not taken into account. this is used by the export functions.
 // returns whether the song has ended.
-bool DivEngine::nextTick(bool noAccum, bool inhibitLowLat) {
+bool DivEngine::nextTick(bool noAccum, bool inhibitLowLat, double clockFrame) {
   bool ret=false;
   // prevent a division by zero
   if (divider<1) divider=1;
@@ -2106,16 +2148,49 @@ bool DivEngine::nextTick(bool noAccum, bool inhibitLowLat) {
   }
 
   // set the number of samples between ticks (or sub-ticks in low-latency mode)
-  cycles=got.rate/(divider*tickMult);
-  clockDrift+=fmod(got.rate,(double)(divider*tickMult));
-  if (clockDrift>=(divider*tickMult)) {
-    // correct clock since cycles is an integer
-    clockDrift-=(divider*tickMult);
-    cycles++;
+  double externalTickRate=0.0;
+  const int numberedSync=getMidiNumberedSync();
+  if (clockFrame>=0.0 && ((numberedSync==2 && midiNumberedClock.bpm()>0.0) ||
+      (!numberedSync && getMidiClockFollow() && midiClockFollower.active())) && !freelance && !skipping) {
+    // Same beat subdivision as MIDI clock output; preserve groove and virtual tempo.
+    double rowsPerBeat=curSubSong->hilightA>0 ? curSubSong->hilightA : 4;
+    double speedSum=0.0;
+    for (int i=0; i<MIN(16,speeds.len); i++) speedSum+=speeds.val[i];
+    double speed=MAX(1.0,speedSum/MAX(1,speeds.len));
+    const double pulsesPerTick=24.0*MAX(1,virtualTempoN)/
+      (rowsPerBeat*speed*MAX(1,virtualTempoD)*tickMult);
+    externalTickRate=numberedSync==2 ? midiNumberedClock.tickRate(clockFrame,got.rate,pulsesPerTick)
+      : midiClockFollower.tickRate(clockFrame,got.rate,pulsesPerTick,divider*tickMult);
+    const double preciseCycles=got.rate/externalTickRate+midiClockSampleCarry;
+    cycles=MAX(1,(int)preciseCycles);
+    midiClockSampleCarry=preciseCycles-(int)preciseCycles;
+  } else {
+    cycles=got.rate/(divider*tickMult);
+    clockDrift+=fmod(got.rate,(double)(divider*tickMult));
+    if (clockDrift>=(divider*tickMult)) {
+      // correct clock since cycles is an integer
+      clockDrift-=(divider*tickMult);
+      cycles++;
+    }
   }
 
   // don't let user play anything during export
   if (exporting) pendingNotes.clear();
+
+  // Audition gates are independent of any ECxx already in the arrangement.
+  if (!exporting) for (int i=0; i<song.chans; i++) {
+    auto& state=chan[i];
+    if (state.previewGateTicks<=0.0) continue;
+    state.previewGateTicks-=1.0/tickMult;
+    if (state.previewGateTicks<=0.000001) {
+      state.previewGateTicks=0.0;
+      state.midiNote=-1;
+      dispatchCmd(DivCommand(DIV_CMD_NOTE_OFF,i));
+      state.keyOn=false;
+      state.keyOff=true;
+      state.releasing=false;
+    }
+  }
 
   // process pending notes (live playback)
   if (!pendingNotes.empty()) {
@@ -2155,7 +2230,15 @@ bool DivEngine::nextTick(bool noAccum, bool inhibitLowLat) {
       continue;
     }
     // otherwise process a note event
+    chan[note.channel].previewGateTicks=note.on ? note.gateTicks : 0;
     if (note.on) {
+      auto& state=chan[note.channel];
+      const int previousPercent=state.previewVolumePercent;
+      state.previewVolumePercent=note.previewVolumePercent;
+      const bool voiceGain=supportsPatternVolume(note.channel);
+      if (voiceGain && previousPercent!=state.previewVolumePercent) {
+        applyPatternVolume(note.channel,isPlaying()?prevOrder:-1);
+      }
       // note on
       // set the instrument except on MIDI direct mode
       if (!(midiIsDirect && midiIsDirectProgram && note.fromMIDI)) {
@@ -2172,6 +2255,12 @@ bool DivEngine::nextTick(bool noAccum, bool inhibitLowLat) {
         }
         // fire command
         dispatchCmd(DivCommand(DIV_CMD_VOLUME,note.channel,mappedVol));
+      } else if (!voiceGain && (previousPercent!=100 || state.previewVolumePercent!=100) &&
+                 !disCont[song.dispatchOfChan[note.channel]].dispatch->isVolGlobal()) {
+        const int maxVol=state.volMax>>8;
+        const int base=CLAMP(state.volume>>8,0,maxVol);
+        const int percent=MIN(100,state.previewVolumePercent);
+        dispatchCmd(DivCommand(DIV_CMD_VOLUME,note.channel,MIN(maxVol,(base*percent+50)/100)));
       }
       // send note on command and set channel state
       dispatchCmd(DivCommand(DIV_CMD_NOTE_ON,note.channel,note.note));
@@ -2699,7 +2788,7 @@ bool DivEngine::nextTick(bool noAccum, bool inhibitLowLat) {
   if (!freelance) {
     if (stepPlay!=1) {
       if (!noAccum) {
-        double dt=divider*tickMult;
+        double dt=externalTickRate>0.0 ? externalTickRate : divider*tickMult;
         totalTicksR++;
         totalTime.micros+=1000000/dt;
         totalTimeDrift+=fmod(1000000.0,dt);
@@ -2745,7 +2834,8 @@ void DivEngine::runMidiClock(int totalCycles) {
   while (midiClockCycles<=0) {
     // send MIDI clock event
     curMidiClock++;
-    if (output) if (!skipping && output->midiOut!=NULL && midiOutClock) {
+    if (output) if (!skipping && output->midiOut!=NULL && midiOutClock &&
+        !midiClockFollow.load(std::memory_order_relaxed) && !getMidiNumberedSync()) {
       output->midiOut->send(TAMidiMessage(TA_MIDI_CLOCK,0,0));
     }
 
@@ -2941,6 +3031,7 @@ void DivEngine::nextBuf(float** in, float** out, int inChans, int outChans, unsi
     return;
   }
   lastLoopPos=-1;
+  applyPatternVolumes(isPlaying()?prevOrder:-1);
 
   if (!calledFromExport) {
     got.bufsize=size;
@@ -2958,6 +3049,16 @@ void DivEngine::nextBuf(float** in, float** out, int inChans, int outChans, unsi
   }
 
   // process MIDI input events
+  const double midiBufferFrame=calledFromExport ? -1.0 : midiClockInputFrames;
+  if (!calledFromExport) midiClockInputFrames+=size;
+  const bool numberedSync=!calledFromExport && getMidiNumberedSync()!=0 && got.rate>0.0;
+  double midiBatchRemaining=0.0;
+  if (numberedSync && output && output->midiIn) {
+    auto& queue=output->midiIn->queue;
+    for (size_t i=0; i<queue.size(); ++i) {
+      if (std::isfinite(queue[i].time) && queue[i].time>0.0) midiBatchRemaining+=queue[i].time;
+    }
+  }
   if (output) if (output->midiIn) while (!output->midiIn->queue.empty()) {
     TAMidiMessage& msg=output->midiIn->queue.front();
     // print MIDI events if MIDI debug is enabled
@@ -2967,6 +3068,83 @@ void DivEngine::nextBuf(float** in, float** out, int inChans, int outChans, unsi
       } else {
         logD("MIDI debug: %.2X %.2X %.2X",msg.type,msg.data[0],msg.data[1]);
       }
+    }
+    if (numberedSync) {
+      const double delta=std::isfinite(msg.time) && msg.time>0.0 ? msg.time : 0.0;
+      midiNumberedTime+=delta;
+      midiBatchRemaining-=delta;
+      // RtMidi is drained once per callback. Reconstruct the intervals within
+      // each batch instead of stamping every pulse on its first audio frame.
+      const double observedFrame=midiBufferFrame-size*0.5-std::max(0.0,midiBatchRemaining)*got.rate;
+      int beat=0, length=0;
+      bool consumed=true;
+      if (msg.type==TA_MIDI_SYSEX &&
+          DivMidiNumberedClock::decode(msg.sysExData.get(),msg.sysExLen,beat,length)) {
+        midiNumberedClock.marker(beat,length,midiNumberedTime);
+      } else if (msg.type==TA_MIDI_CLOCK) {
+        if (midiNumberedClock.pulse(midiNumberedTime,observedFrame,midiBufferFrame,got.rate)) {
+          if (getMidiNumberedSync()==2 && playing && !freelance) stopPlayback(false);
+          midiNumberedSync.store(1,std::memory_order_relaxed);
+        }
+      } else if (msg.type==TA_MIDI_MACHINE_PLAY || msg.type==TA_MIDI_MACHINE_STOP) {
+        if (getMidiNumberedSync()==2 && playing && !freelance) stopPlayback(false);
+        if (msg.type==TA_MIDI_MACHINE_PLAY) midiNumberedClock.start();
+        else midiNumberedClock.reset();
+        midiNumberedSync.store(1,std::memory_order_relaxed);
+      } else {
+        consumed=false;
+      }
+      if (consumed) {
+        output->midiIn->queue.pop();
+        continue;
+      }
+    } else if (getMidiClockFollow() && !calledFromExport) {
+      midiClockFollower.advance(msg.time);
+      bool transport=true;
+      switch (msg.type) {
+        case TA_MIDI_MACHINE_PLAY:
+          if (midiClockFollower.stop() && playing && !freelance) stopPlayback(false);
+          midiClockFollower.start(midiBufferFrame,got.rate);
+          break;
+        case TA_MIDI_MACHINE_STOP:
+          midiClockPatternOrder=-1;
+          if (midiClockFollower.stop()) {
+            logD("External MIDI clock: stop");
+            if (playing && !freelance) stopPlayback(false);
+          }
+          break;
+        case TA_MIDI_CLOCK: {
+          const bool start=midiClockFollower.pulse(midiBufferFrame);
+          const bool restart=midiClockPatternOrder>=0 && midiClockFollower.atDownbeat();
+          if (start || restart) {
+            curOrder=restart && midiClockPatternOrder<curSubSong->ordersLen ? midiClockPatternOrder : 0;
+            midiClockPatternOrder=-1;
+            midiClockFollower.reanchorTracker();
+            freelance=false;
+            shallStop=false;
+            midiClockSampleCarry=0.0;
+            playSub(false);
+            if (playing && curFilePlayer && filePlayerSync) {
+              syncFilePlayer();
+              curFilePlayer->play();
+            }
+            logD("External MIDI clock: %s at order %d, row 0",
+                 restart ? "pattern restart" : "start",curOrder);
+          }
+          break;
+        }
+        default:
+          transport=false;
+          break;
+      }
+      if (transport) {
+        output->midiIn->queue.pop();
+        continue;
+      }
+    } else if (msg.type==TA_MIDI_CLOCK) {
+      // RtMidi also receives pulses with follow mode off: don't forward them to the editor.
+      output->midiIn->queue.pop();
+      continue;
     }
     // call the MIDI callback, which may process this event further.
     // the function should return an instrument index, which will be used
@@ -3034,6 +3212,44 @@ void DivEngine::nextBuf(float** in, float** out, int inChans, int outChans, unsi
     }
     //logD("%.2x",msg.type);
     output->midiIn->queue.pop();
+  }
+  if (numberedSync) {
+    if (midiNumberedClock.expired(midiBufferFrame,got.rate,size)) {
+      if (getMidiNumberedSync()==2 && playing && !freelance) stopPlayback(false);
+      midiNumberedClock.reset();
+      midiNumberedSync.store(1,std::memory_order_relaxed);
+    }
+    const auto join=midiNumberedClock.takeJoin(midiBufferFrame,midiBufferFrame+size,got.rate);
+    if (join.beat>0 && curSubSong->patLen>0 && curSubSong->ordersLen>0) {
+      const int rowsPerBeat=curSubSong->hilightA>0 ? curSubSong->hilightA : 4;
+      const int patternLength=curSubSong->patLen;
+      const int row=DivMidiNumberedClock::rowForBeat(join.beat,rowsPerBeat,
+        patternLength*(repeatPattern ? 1 : curSubSong->ordersLen));
+      if (!repeatPattern) curOrder=row/patternLength;
+      freelance=false;
+      shallStop=false;
+      midiClockSampleCarry=0.0;
+      playSub(false,row%patternLength);
+      // playSub prepares the song state; the first real tick waits until the
+      // predicted sample instead of starting at the audio-buffer boundary.
+      cycles=(int)(join.frame-midiBufferFrame);
+      midiNumberedSync.store(playing ? 2 : 1,std::memory_order_relaxed);
+      if (playing && curFilePlayer && filePlayerSync) {
+        syncFilePlayer();
+        curFilePlayer->play();
+      }
+    }
+  } else if (getMidiClockFollow() && !calledFromExport && midiClockFollower.late(midiBufferFrame,got.rate)) {
+    if (midiClockFollower.stop()) {
+      logD("External MIDI clock: signal lost, stopping");
+      midiClockPatternOrder=-1;
+      if (playing && !freelance) stopPlayback(false);
+    }
+  }
+  if (!calledFromExport) {
+    const double bpm=numberedSync ? midiNumberedClock.bpm()
+      : getMidiClockFollow() ? midiClockFollower.bpm() : 0.0;
+    midiInputBPM.store((float)bpm,std::memory_order_relaxed);
   }
 
   // process sample/wave preview (not during audio export)
@@ -3228,7 +3444,7 @@ void DivEngine::nextBuf(float** in, float** out, int inChans, int outChans, unsi
       // 2. check whether we gonna tick
       if (cycles<=0) {
         // we have to tick
-        if (nextTick()) {
+        if (nextTick(false,false,calledFromExport ? -1.0 : midiBufferFrame+bufferPos)) {
           /*totalTicks=0;
           totalSeconds=0;*/
           // used by audio export to determine how many samples to write (otherwise it'll add silence at the end)
@@ -3499,8 +3715,9 @@ void DivEngine::nextBuf(float** in, float** out, int inChans, int outChans, unsi
         }
       } else if (srcPortSet==0xffd) {
         // sample preview
+        const float vol=sPreview.volumeOverride>=0.0f?sPreview.volumeOverride:previewVol;
         for (size_t j=0; j<size; j++) {
-          out[destSubPort][j]+=previewVol*(samp_bbOut[j]/32768.0);
+          out[destSubPort][j]+=vol*(samp_bbOut[j]/32768.0);
         }
       } else if (srcPortSet==0xffe && playing && !halted) {
         // metronome

@@ -1925,7 +1925,8 @@ bool DivEngine::loadFur(unsigned char* file, size_t len, int variantID) {
           isNewFormat=true;
         }
       }
-      reader.readI();
+      const auto patternBlockSize=static_cast<uint32_t>(reader.readI());
+      const size_t patternPayloadStart=reader.tell();
 
       if (isNewFormat) {
         int subs=(unsigned char)reader.readC();
@@ -2011,6 +2012,21 @@ bool DivEngine::loadFur(unsigned char* file, size_t len, int variantID) {
             if (effectMask&(1<<k)) {
               pat->newData[j][DIV_PAT_FX(0)+k]=(unsigned char)reader.readC();
             }
+          }
+        }
+        // Optional Mira pattern-volume footer. Older Furnace readers stop at
+        // the end of the row stream and ignore trailing data in this block.
+        const size_t rowsEnd=reader.tell();
+        if (patternBlockSize>=5 && patternBlockSize<=reader.size()-patternPayloadStart) {
+          const size_t footer=patternPayloadStart+patternBlockSize-5;
+          if (footer>=rowsEnd && reader.seek(footer,SEEK_SET)) {
+            char tag[4];
+            reader.read(tag,sizeof(tag));
+            if (memcmp(tag,"PVOL",sizeof(tag))==0) {
+              const unsigned char percent=reader.readC();
+              if (percent<=100) pat->volumePercent=percent;
+            }
+            reader.seek(rowsEnd,SEEK_SET);
           }
         }
       } else {
@@ -2585,6 +2601,12 @@ SafeWriter* DivEngine::saveFur(bool notPrimary) {
           patsToWrite.push_back(PatToWrite(j,i,subs->orders.ord[i][k]));
           alreadyAdded[subs->orders.ord[i][k]]=true;
         }
+        for (int k=0; k<DIV_MAX_PATTERNS; k++) {
+          const DivPattern* pat=subs->pat[i].data[k];
+          if (!alreadyAdded[k] && pat && pat->volumePercent!=100) {
+            patsToWrite.push_back(PatToWrite(j,i,k));
+          }
+        }
       }
     }
   }
@@ -2918,6 +2940,10 @@ SafeWriter* DivEngine::saveFur(bool notPrimary) {
 
     // stop
     w->writeC(0xff);
+    if (pat->volumePercent!=100) {
+      w->write("PVOL",4);
+      w->writeC(pat->volumePercent);
+    }
 
     blockEndSeek=w->tell();
     w->seek(blockStartSeek,SEEK_SET);

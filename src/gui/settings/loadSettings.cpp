@@ -290,6 +290,7 @@ void FurnaceGUI::readConfig(DivConfig& conf, FurnaceGUISettingGroups groups) {
     settings.pullDeleteRow=conf.getBool("pullDeleteRow",1);
     settings.cursorFollowsWheel=conf.getInt("cursorFollowsWheel",0);
     settings.cursorWheelStep=conf.getInt("cursorWheelStep",0);
+    settings.recordKeyboardNoteOff=conf.getBool("recordKeyboardNoteOff",false);
     settings.removeInsOff=conf.getBool("removeInsOff",0);
     settings.removeVolOff=conf.getBool("removeVolOff",0);
     settings.insTypeMenu=conf.getBool("insTypeMenu",1);
@@ -788,6 +789,7 @@ void FurnaceGUI::writeConfig(DivConfig& conf, FurnaceGUISettingGroups groups) {
     conf.set("pullDeleteRow",settings.pullDeleteRow);
     conf.set("cursorFollowsWheel",settings.cursorFollowsWheel);
     conf.set("cursorWheelStep",settings.cursorWheelStep);
+    conf.set("recordKeyboardNoteOff",settings.recordKeyboardNoteOff);
     conf.set("removeInsOff",settings.removeInsOff);
     conf.set("removeVolOff",settings.removeVolOff);
     conf.set("insTypeMenu",settings.insTypeMenu);

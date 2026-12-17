@@ -30,6 +30,8 @@
 #include "sysDef.h"
 #include "cmdStream.h"
 #include "filePlayer.h"
+#include "midiClockFollower.h"
+#include "midiNumberedClock.h"
 #include "../audio/taAudio.h"
 #include "blip_buf.h"
 #include <functional>
@@ -333,6 +335,8 @@ struct DivChannelState {
 
   // MIDI state variables.
   int midiNote, curMidiNote, midiPitch;
+  double previewGateTicks;
+  unsigned char previewVolumePercent;
   size_t midiAge;
   bool midiAftertouch;
 
@@ -402,6 +406,8 @@ struct DivChannelState {
     midiNote(-1),
     curMidiNote(-1),
     midiPitch(-1),
+    previewGateTicks(0),
+    previewVolumePercent(100),
     midiAge(0),
     midiAftertouch(false) {}
 };
@@ -416,16 +422,20 @@ struct DivNoteEvent {
   int note;
   // velocity. if set to -1, there isn't.
   signed char volume;
+  unsigned char gateTicks;
+  unsigned char previewVolumePercent;
   // on: whether it's a key on event or a key off one.
   // nop: if set, disregard this event.
   // insChange: whether we have an instrument change.
   // fromMIDI: whether the event was caused by MIDI input.
   bool on, nop, insChange, fromMIDI;
-  DivNoteEvent(int c, int i, int n, int v, bool o, bool ic=false, bool fm=false):
+  DivNoteEvent(int c, int i, int n, int v, bool o, bool ic=false, bool fm=false, int gate=0, int previewVolume=100):
     channel(c),
     ins(i),
     note(n),
     volume(v),
+    gateTicks(gate),
+    previewVolumePercent(previewVolume),
     on(o),
     nop(false),
     insChange(ic),
@@ -435,6 +445,8 @@ struct DivNoteEvent {
     ins(0),
     note(0),
     volume(-1),
+    gateTicks(0),
+    previewVolumePercent(100),
     on(false),
     nop(true),
     insChange(false),
@@ -713,6 +725,17 @@ class DivEngine {
   bool midiIsDirect;
   // whether instrument changes should also be output as program changes.
   bool midiIsDirectProgram;
+  std::atomic<bool> midiClockFollow{false}; // device preference
+  std::atomic<bool> midiClockInternalOverride{false}; // explicit toolbar selection, session only
+  std::atomic<float> midiInputBPM{0.0f}; // zero while no valid tempo is available
+  double midiClockInputFrames=0.0;
+  double midiClockSampleCarry=0.0;
+  int midiClockPatternOrder=-1;
+  DivMidiClockFollower midiClockFollower;
+  // Audio timeline state, protected by isBusy; the GUI reads atomic mode and tempo.
+  std::atomic<int> midiNumberedSync{0}; // off, waiting, locked
+  double midiNumberedTime=0.0;
+  DivMidiNumberedClock midiNumberedClock;
   // low-latency mode runs the engine at ~1000Hz and mitigates delay in note preview events.
   bool lowLatency;
   // set once registerSystems() has been called.
@@ -876,6 +899,7 @@ class DivEngine {
   // sample preview state.
   struct SamplePreview {
     double rate;
+    float volumeOverride;
     int sample;
     int wave;
     int pos;
@@ -884,6 +908,7 @@ class DivEngine {
     bool dir;
     SamplePreview():
       rate(0.0),
+      volumeOverride(-1.0f),
       sample(-1),
       wave(-1),
       pos(0),
@@ -988,13 +1013,15 @@ class DivEngine {
    * called by nextTick().
    */
   void nextRow();
+  void applyPatternVolumes(int order);
+  void applyPatternVolume(int ch, int order);
   /**
    * process the next tick.
    * @param noAccum set during playSub() and "reset" loop modality, ensuring the seek process does not alter the song playback time.
    * @param inhibitLowLat when set, low-latency mode is disregarded. you must set this to true if calling outside nextBuf() (e.g. ROM export).
    * @return whether we reached end of song.
    */
-  bool nextTick(bool noAccum=false, bool inhibitLowLat=false);
+  bool nextTick(bool noAccum=false, bool inhibitLowLat=false, double clockFrame=-1.0);
 
   /**
    * process per-chip effects.
@@ -1035,6 +1062,7 @@ class DivEngine {
    * @param goalRow specify a row to seek to.
    */
   void playSub(bool preserveDrift, int goalRow=0);
+  void stopPlayback(bool sendTransport);
   /**
    * runs MIDI beat clock.
    * @param totalCycles how many output samples to run for.
@@ -1632,7 +1660,7 @@ class DivEngine {
     bool play();
 
     // play to row (returns whether successful)
-    bool playToRow(int row);
+    bool playToRow(int row, int order=-1);
 
     // play by one row
     void stepOne(int row);
@@ -1655,8 +1683,8 @@ class DivEngine {
     // set sample preview volume (1.0 = 100%)
     void setSamplePreviewVol(float vol);
 
-    // trigger sample preview
-    void previewSample(int sample, int note=-1, int pStart=-1, int pEnd=-1);
+    // trigger sample preview (negative volume uses the configured preview level)
+    void previewSample(int sample, int note=-1, int pStart=-1, int pEnd=-1, float volume=-1.0f);
     void stopSamplePreview();
 
     // trigger wave preview
@@ -1664,7 +1692,7 @@ class DivEngine {
     void stopWavePreview();
 
     // trigger sample preview
-    void previewSampleNoLock(int sample, int note=-1, int pStart=-1, int pEnd=-1);
+    void previewSampleNoLock(int sample, int note=-1, int pStart=-1, int pEnd=-1, float volume=-1.0f);
     void stopSamplePreviewNoLock();
 
     // trigger wave preview
@@ -1697,6 +1725,7 @@ class DivEngine {
 
     // get channel flags
     unsigned int getChannelFlags(int ch);
+    bool supportsPatternVolume(int ch) const;
 
     // get preferred instrument type
     DivInstrumentType getPreferInsType(int ch);
@@ -1955,9 +1984,11 @@ class DivEngine {
 
     // stop note
     void noteOff(int chan);
+    // Called with lockEngine held, before the GUI clears the note cell.
+    void cutDeletedPatternNoteNoLock(int channel, int order, int row, int note);
 
     // returns whether it could
-    bool autoNoteOn(int chan, int ins, int note, int vol=-1, int transpose=0);
+    bool autoNoteOn(int chan, int ins, int note, int vol=-1, int transpose=0, int gateTicks=0, int previewVolume=100, int targetChan=-1);
     void autoNoteOff(int chan, int note, int vol=-1);
     void autoNoteOffAll();
 
@@ -2104,6 +2135,7 @@ class DivEngine {
 
     // clear all subsong data
     void clearSubSongs();
+    void startRemix();
 
     // optimize assets
     void delUnusedIns();
@@ -2160,6 +2192,14 @@ class DivEngine {
 
     // set MIDI direct program change
     void setMidiDirectProgram(bool value);
+    void setMidiClockFollow(bool value);
+    bool getMidiClockFollow() const {
+      return midiClockFollow.load(std::memory_order_relaxed) &&
+             !midiClockInternalOverride.load(std::memory_order_relaxed);
+    }
+    void setMidiNumberedSync(bool value);
+    int getMidiNumberedSync() const { return midiNumberedSync.load(std::memory_order_relaxed); }
+    float getMidiInputBPM() const { return midiInputBPM.load(std::memory_order_relaxed); }
 
     // set MIDI volume curve exponent
     void setMidiVolExp(float value);

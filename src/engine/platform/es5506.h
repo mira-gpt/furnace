@@ -309,6 +309,7 @@ class DivPlatformES5506: public DivDispatch, public es550x_intf {
     virtual void forceIns() override;
     virtual void tick(bool sysTick=true) override;
     virtual void muteChannel(int ch, bool mute) override;
+    void setPatternVolume(int ch, unsigned char percent) { es5506.set_voice_volume_percent(ch,percent); }
     virtual int getOutputCount() override;
     virtual bool hasSoftPan(int ch) override;
     virtual bool keyOffAffectsArp(int ch) override;

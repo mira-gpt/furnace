@@ -343,9 +343,10 @@ class es5506_core : public es550x_shared_core
 		inline void set_mute(u8 ch, bool mute) { m_voice[ch & 0x1f].set_mute(mute); }
 
 		// per-voice outputs
-		inline s32 voice_lout(u8 voice) { return (voice < 32) ? m_voice[voice].left_out() : 0; }
+		inline void set_voice_volume_percent(u8 voice, u8 percent) { m_voice_volume_percent[voice] = percent; }
+		inline s32 voice_lout(u8 voice) { return (voice < 32) ? m_voice[voice].left_out() * m_voice_volume_percent[voice] / 100 : 0; }
 
-		inline s32 voice_rout(u8 voice) { return (voice < 32) ? m_voice[voice].right_out() : 0; }
+		inline s32 voice_rout(u8 voice) { return (voice < 32) ? m_voice[voice].right_out() * m_voice_volume_percent[voice] / 100 : 0; }
 
 	protected:
 		virtual inline u8 max_voices() override { return 32; }
@@ -373,6 +374,11 @@ class es5506_core : public es550x_shared_core
 		s16 m_wclk		= 0;					 // WCLK
 		bool m_wclk_lr	= false;				 // WCLK, L/R output select
 		s8 m_output_bit = 0;					 // Bit position in output
+		u8 m_voice_volume_percent[32] = {
+			100, 100, 100, 100, 100, 100, 100, 100,
+			100, 100, 100, 100, 100, 100, 100, 100,
+			100, 100, 100, 100, 100, 100, 100, 100,
+			100, 100, 100, 100, 100, 100, 100, 100};
 		output_t m_ch[6];			 // 6 stereo output channels
 		output_t m_output[8];		 // Serial outputs
 		output_t m_output_temp[6];	 // temporary signal for serial output

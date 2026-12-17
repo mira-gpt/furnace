@@ -22,6 +22,7 @@
 
 struct DivPattern {
   String name;
+  unsigned char volumePercent=100;
   /**
    * pattern data is stored in this order:
    * - 0 note: 0 (min) is C-(-5), 60 is C-0, and 179 (max) is B-9.

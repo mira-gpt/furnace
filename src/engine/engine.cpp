@@ -896,6 +896,34 @@ void DivEngine::clearSubSongs() {
   BUSY_END;
 }
 
+void DivEngine::startRemix() {
+  stop();
+  lockEngine([this]() {
+    DivSubSong* setup=curSubSong;
+    for (DivSubSong* sub: song.subsong) {
+      sub->clearData();
+      if (sub!=setup) delete sub;
+    }
+    song.subsong.resize(1);
+    song.subsong[0]=setup;
+    setup->name.clear();
+    setup->notes.clear();
+
+    if (!song.name.empty()) song.name+=" (Remix)";
+    if (!song.nameJ.empty()) song.nameJ+=" (Remix)";
+    if (!song.author.empty() || !song.authorJ.empty()) {
+      const String sourceAuthor=song.author.empty()?song.authorJ:song.author;
+      song.notes="Original by "+sourceAuthor+(song.notes.empty()?"":"\n\n"+song.notes);
+    }
+    song.author.clear();
+    song.authorJ.clear();
+    song.version=DIV_ENGINE_VERSION;
+    song.isDMF=false;
+    repeatPattern=false;
+    changeSong(0);
+  });
+}
+
 void DivEngine::delUnusedIns() {
   BUSY_BEGIN;
   saveLock.lock();
@@ -1974,6 +2002,10 @@ unsigned int DivEngine::convertPanLinearToSplit(int val, unsigned char bits, int
 
 bool DivEngine::play() {
   BUSY_BEGIN_SOFT;
+  if (getMidiNumberedSync()) {
+    BUSY_END;
+    return true; // armed by Sync; do not start a parallel free-running transport
+  }
   curOrder=prevOrder;
   sPreview.sample=-1;
   sPreview.wave=-1;
@@ -1991,7 +2023,7 @@ bool DivEngine::play() {
   }
   curMidiTimePiece=0;
   if (output) if (!skipping && output->midiOut!=NULL) {
-    if (midiOutClock) {
+    if (midiOutClock && !midiClockFollow.load(std::memory_order_relaxed)) {
       output->midiOut->send(TAMidiMessage(TA_MIDI_POSITION,(curMidiClock>>7)&0x7f,curMidiClock&0x7f));
     }
     if (midiOutTime) {
@@ -2057,7 +2089,7 @@ bool DivEngine::play() {
       msgData[9]=0xf7;
       output->midiOut->send(msg);
     }
-    output->midiOut->send(TAMidiMessage(TA_MIDI_MACHINE_PLAY,0,0));
+    if (!midiClockFollow.load(std::memory_order_relaxed)) output->midiOut->send(TAMidiMessage(TA_MIDI_MACHINE_PLAY,0,0));
   }
   bool didItPlay=playing;
   if (didItPlay) {
@@ -2070,8 +2102,26 @@ bool DivEngine::play() {
   return didItPlay;
 }
 
-bool DivEngine::playToRow(int row) {
+bool DivEngine::playToRow(int row, int order) {
   BUSY_BEGIN_SOFT;
+  if (getMidiNumberedSync()) {
+    // Keep the receiver armed, but take a fresh phase anchor on the next beat.
+    midiNumberedClock.reset();
+    midiInputBPM.store(0.0f,std::memory_order_relaxed);
+    midiNumberedSync.store(1,std::memory_order_relaxed);
+    if (playing && !freelance) stopPlayback(false);
+    BUSY_END;
+    return true;
+  }
+  const int selectedOrder=order>=0 ? order : curOrder;
+  if (row==0 && getMidiClockFollow()) {
+    // Keep counting master pulses while stopped. Don't start off-grid if the
+    // clock hasn't sent its initial Start yet.
+    midiClockPatternOrder=selectedOrder<curSubSong->ordersLen ? selectedOrder : 0;
+    BUSY_END;
+    return true;
+  }
+  if (order>=0) curOrder=order<curSubSong->ordersLen ? order : 0;
   sPreview.sample=-1;
   sPreview.wave=-1;
   sPreview.pos=0;
@@ -2119,6 +2169,16 @@ void DivEngine::stepOne(int row) {
 
 void DivEngine::stop() {
   BUSY_BEGIN;
+  const bool wasNumbered=getMidiNumberedSync()!=0;
+  midiNumberedSync.store(0,std::memory_order_relaxed);
+  midiNumberedClock.reset();
+  if (wasNumbered) midiInputBPM.store(0.0f,std::memory_order_relaxed);
+  midiClockPatternOrder=-1;
+  stopPlayback(!midiClockFollow.load(std::memory_order_relaxed) && !wasNumbered);
+  BUSY_END;
+}
+
+void DivEngine::stopPlayback(bool sendTransport) {
   freelance=false;
   if (!playing) {
     //Send midi panic
@@ -2142,7 +2202,7 @@ void DivEngine::stop() {
     disCont[i].dispatch->notifyPlaybackStop();
   }
   if (output) if (output->midiOut!=NULL) {
-    output->midiOut->send(TAMidiMessage(TA_MIDI_MACHINE_STOP,0,0));
+    if (sendTransport) output->midiOut->send(TAMidiMessage(TA_MIDI_MACHINE_STOP,0,0));
     for (int i=0; i<song.chans; i++) {
       if (chan[i].curMidiNote>=0) {
         output->midiOut->send(TAMidiMessage(0x80|(i&15),chan[i].curMidiNote,0));
@@ -2162,7 +2222,6 @@ void DivEngine::stop() {
       buf->reset();
     }
   }
-  BUSY_END;
 }
 
 void DivEngine::halt() {
@@ -2353,9 +2412,9 @@ void DivEngine::noteToSplitNote(short note, short& outNote, short& outOctave) {
   }
 }
 
-void DivEngine::previewSample(int sample, int note, int pStart, int pEnd) {
+void DivEngine::previewSample(int sample, int note, int pStart, int pEnd, float volume) {
   BUSY_BEGIN;
-  previewSampleNoLock(sample,note,pStart,pEnd);
+  previewSampleNoLock(sample,note,pStart,pEnd,volume);
   BUSY_END;
 }
 
@@ -2377,7 +2436,7 @@ void DivEngine::stopWavePreview() {
   BUSY_END;
 }
 
-void DivEngine::previewSampleNoLock(int sample, int note, int pStart, int pEnd) {
+void DivEngine::previewSampleNoLock(int sample, int note, int pStart, int pEnd, float volume) {
   sPreview.pBegin=pStart;
   sPreview.pEnd=pEnd;
   sPreview.dir=false;
@@ -2403,6 +2462,7 @@ void DivEngine::previewSampleNoLock(int sample, int note, int pStart, int pEnd) 
   blip_set_rates(samp_bb,rate,got.rate);
   samp_prevSample=0;
   sPreview.rate=rateOrig;
+  sPreview.volumeOverride=MIN(1.0f,volume);
   sPreview.pos=(sPreview.pBegin>=0)?sPreview.pBegin:0;
   sPreview.posSub=0;
   sPreview.sample=sample;
@@ -2442,6 +2502,7 @@ void DivEngine::previewWaveNoLock(int wave, int note) {
   sPreview.posSub=0;
   sPreview.sample=-1;
   sPreview.wave=wave;
+  sPreview.volumeOverride=-1.0f;
   sPreview.dir=false;
 }
 
@@ -3620,6 +3681,21 @@ void DivEngine::noteOff(int chan) {
   BUSY_END;
 }
 
+void DivEngine::cutDeletedPatternNoteNoLock(int channel, int order, int row, int note) {
+  if (!isPlaying() || channel<0 || channel>=song.chans ||
+      row!=prevRow || curOrders->ord[channel][order]!=curOrders->ord[channel][prevOrder]) return;
+
+  DivChannelState& state=chan[channel];
+  if (note<0 || note>=180 || state.note!=note || !state.keyOn ||
+      state.noteOnInhibit || state.rowDelay>0) return;
+
+  dispatchCmd(DivCommand(DIV_CMD_NOTE_OFF,channel));
+  state.keyOn=false;
+  state.keyOff=true;
+  state.releasing=false;
+  state.retrigSpeed=0;
+}
+
 int DivEngine::getViableChannel(int chan, int off, int ins) {
   // if the offset is zero, we don't have to do anything
   if (off==0) return chan;
@@ -3687,7 +3763,8 @@ int DivEngine::getViableChannel(int chan, int off, int ins) {
   return (chan+off)%song.chans;
 }
 
-bool DivEngine::autoNoteOn(int ch, int ins, int note, int vol, int transpose) {
+bool DivEngine::autoNoteOn(int ch, int ins, int note, int vol, int transpose, int gateTicks, int previewVolume, int targetChan) {
+  if (song.chans<1 || targetChan>=song.chans) return false;
   bool isViable[DIV_MAX_CHANS];
   bool canPlayAnyway=false;
   bool notInViableChannel=false;
@@ -3701,6 +3778,14 @@ bool DivEngine::autoNoteOn(int ch, int ins, int note, int vol, int transpose) {
     freelance=true;
     playing=true;
   }
+
+  const auto trigger=[&](int channel) {
+    chan[channel].midiNote=note;
+    chan[channel].midiAge=midiAgeCounter++;
+    pendingNotes.push_back(DivNoteEvent(channel,ins,note+((note&DIV_NOTE_RAW_FLAG)?0:transpose),vol,true,false,false,gateTicks,CLAMP(previewVolume,0,250)));
+    return true;
+  };
+  if (targetChan>=0) return trigger(targetChan);
 
   // 1. check which channels are viable for this instrument
   DivInstrument* insInst=getIns(ins);
@@ -3728,10 +3813,7 @@ bool DivEngine::autoNoteOn(int ch, int ins, int note, int vol, int transpose) {
   // 2. find a free channel
   do {
     if ((!midiPoly) || (isViable[finalChan] && chan[finalChan].midiNote==-1 && (insInst->type==DIV_INS_OPL || getChannelType(finalChan)==finalChanType || notInViableChannel))) {
-      chan[finalChan].midiNote=note;
-      chan[finalChan].midiAge=midiAgeCounter++;
-      pendingNotes.push_back(DivNoteEvent(finalChan,ins,note+((note&DIV_NOTE_RAW_FLAG)?0:transpose),vol,true));
-      return true;
+      return trigger(finalChan);
     }
     if (++finalChan>=song.chans) {
       finalChan=0;
@@ -3749,10 +3831,7 @@ bool DivEngine::autoNoteOn(int ch, int ins, int note, int vol, int transpose) {
     }
   } while (finalChan!=midiBaseChan);
 
-  chan[candidate].midiNote=note;
-  chan[candidate].midiAge=midiAgeCounter++;
-  pendingNotes.push_back(DivNoteEvent(candidate,ins,note+((note&DIV_NOTE_RAW_FLAG)?0:transpose),vol,true));
-  return true;
+  return trigger(candidate);
 }
 
 void DivEngine::autoNoteOff(int ch, int note, int vol) {
@@ -3907,6 +3986,38 @@ void DivEngine::setMidiDirect(bool value) {
 
 void DivEngine::setMidiDirectProgram(bool value) {
   midiIsDirectProgram=value;
+}
+
+void DivEngine::setMidiClockFollow(bool value) {
+  BUSY_BEGIN;
+  if (midiClockFollow.load(std::memory_order_relaxed)!=value) {
+    if (!value && midiClockFollower.stop() && !getMidiNumberedSync()) stopPlayback(false);
+    midiClockFollower=DivMidiClockFollower();
+    if (!getMidiNumberedSync()) midiInputBPM.store(0.0f,std::memory_order_relaxed);
+    midiClockSampleCarry=0.0;
+    midiClockPatternOrder=-1;
+    midiClockFollow.store(value,std::memory_order_relaxed);
+    midiClockInternalOverride.store(false,std::memory_order_relaxed);
+  }
+  BUSY_END;
+}
+
+void DivEngine::setMidiNumberedSync(bool value) {
+  BUSY_BEGIN;
+  if (value!=(getMidiNumberedSync()!=0) || (!value && getMidiClockFollow())) {
+    if (playing && !freelance) stopPlayback(false);
+    midiNumberedClock.reset();
+    midiInputBPM.store(0.0f,std::memory_order_relaxed);
+    midiNumberedTime=0.0;
+    midiClockFollower.stop();
+    midiClockPatternOrder=-1;
+    midiClockSampleCarry=0.0;
+    // The toolbar is an explicit choice of numbered MIDI or internal clock.
+    // Do not fall back to standard MIDI when the numbered clock is turned off.
+    midiClockInternalOverride.store(true,std::memory_order_relaxed);
+    midiNumberedSync.store(value ? 1 : 0,std::memory_order_relaxed);
+  }
+  BUSY_END;
 }
 
 void DivEngine::setMidiVolExp(float value) {
