@@ -1,11 +1,15 @@
 # MIDI clock: follow Mixxx or lead JC303
 
+The **|◀** button beside Play starts the song at order 0, row 0 and
+disables pattern repeat. It uses the same sync timing as Play.
+
 The existing **Sync** button cycles **Off → Follow (Waiting/Locked) → Lead →
 Off**. Switching modes stops tracker playback. These choices are session-only.
 
 **Auto Stretch** in Play/Edit Controls is on by default and saved as a
-device preference. It fits one pattern to one MIDI cycle. Numbered Follow
-uses the cycle length in Mixxx's M1 markers. Lead and standard MIDI Follow
+device preference. It fits one pattern to one MIDI cycle, except that a
+32-beat Mixxx cycle spans two 16-beat patterns. Beats 1 and 17 both land
+on row 0. DblSpeed doubles the row rate again. Lead and standard MIDI Follow
 use 16 beats. For 128 rows that gives eight rows per beat: row 0 is beat 1,
 row 64 is beat 9, and row 120 is beat 16. For fractional subdivisions,
 joining selects the nearest row. Turn Auto Stretch off to use the song's
@@ -73,9 +77,10 @@ MIDI input settings.
    on the first pulse after MIDI Start. It follows tempo changes and stops
    on MIDI Stop or if the pulses disappear.
 
-**Play from the beginning of this pattern** queues the selected pattern to
-row 0 on the next four-beat downbeat. The clock keeps counting while Furnace
-is locally stopped; you don't need to restart Mixxx to rejoin the beat.
+**Play** queues the selected pattern at row 0 on the next four-beat downbeat.
+If Furnace missed MIDI Start, it uses incoming Mixxx M1 markers for the
+downbeat. Without markers or a previous Start, the next clock pulse becomes
+the local origin. The clock keeps counting while Furnace is locally stopped.
 
 Furnace preserves the existing groove and virtual tempo. It does not change
 the song's saved tempo. MIDI Continue and Song Position Pointer are not

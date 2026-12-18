@@ -105,11 +105,9 @@ void FurnaceGUI::doAction(int what) {
       stop();
       break;
     case GUI_ACTION_PLAY_START:
-      e->setOrder(0);
-      if (!e->isPlaying()) {
-        play();
-      }
       e->setRepeatPattern(false);
+      curOrder=0;
+      play(0,0);
       break;
     case GUI_ACTION_PLAY_REPEAT:
       play();

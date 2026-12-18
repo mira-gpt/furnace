@@ -1350,7 +1350,7 @@ float FurnaceGUI::calcBPM(const DivGroovePattern& speeds, float hz, int vN, int 
   return (60.0f*hz/(hl*speedSum))*(float)vN/(float)vD;
 }
 
-void FurnaceGUI::play(int row) {
+void FurnaceGUI::play(int row, int order) {
   if (e->getStreamPlayer()) {
     e->killStream();
   }
@@ -1367,9 +1367,9 @@ void FurnaceGUI::play(int row) {
   if (followPattern) makeCursorUndo();
   // setOrder() restarts a running song immediately. Queue the selected
   // order with Play instead when browsing independently of MIDI playback.
-  if (!followPattern && e->getMidiNumberedSync()) row=0;
+  if (e->getMidiNumberedSync() || e->getMidiClockFollow()) row=0;
   if (row>=0) {
-    if (!e->playToRow(row,followPattern ? -1 : curOrder)) {
+    if (!e->playToRow(row,order>=0 ? order : (followPattern ? -1 : curOrder))) {
       showError(_("the song is over!"));
     }
   } else {

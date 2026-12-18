@@ -38,7 +38,8 @@ public:
   void reset() { *this=DivMidiNumberedClock(); }
   int cycleLength() const { return cycle>0 ? cycle : 16; }
   static double rowWidth(int rows, int beats, int highlight, bool stretch) {
-    if (stretch && rows>0 && beats>0) return static_cast<double>(rows)/beats;
+    // Mixxx's 32-beat phrase spans two patterns at the 16-beat row rate.
+    if (stretch && rows>0 && beats>0) return static_cast<double>(rows)/(beats==32 ? 16 : beats);
     return highlight>0 ? highlight : 4;
   }
   void start() { reset(); startPending=true; }

@@ -1822,6 +1822,7 @@ class FurnaceGUI {
   std::vector<int> modLibraryMatches;
   std::set<String> modLibraryFavorites;
   bool modLibraryFavoritesOnly=false;
+  bool modLibraryFavoritesChanged=false;
   bool modLibraryScanned=false;
   std::vector<String> myInstrumentFiles, myInstrumentFolders;
   String myInstrumentFilter, newInstrumentFolder;
@@ -3532,7 +3533,7 @@ class FurnaceGUI {
   void doRedoInstrument();
 
   bool shouldWarnUnsaved() const { return modified && settings.warnUnsavedChanges; }
-  void play(int row=-1);
+  void play(int row=-1, int order=-1);
   void setOrder(unsigned char order, bool forced=false);
   void stop();
   void endIntroTune();

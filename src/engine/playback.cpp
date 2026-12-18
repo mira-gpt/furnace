@@ -3122,6 +3122,13 @@ void DivEngine::nextBuf(float** in, float** out, int inChans, int outChans, unsi
       midiClockFollower.advance(msg.time);
       bool transport=true;
       switch (msg.type) {
+        case TA_MIDI_SYSEX: {
+          int beat=0, length=0;
+          if (DivMidiNumberedClock::decode(msg.sysExData.get(),msg.sysExLen,beat,length))
+            midiClockFollower.marker(beat);
+          else transport=false;
+          break;
+        }
         case TA_MIDI_MACHINE_PLAY:
           if (midiClockFollower.stop() && playing && !freelance) stopPlayback(false);
           midiClockFollower.start(midiBufferFrame,got.rate);
@@ -3134,7 +3141,7 @@ void DivEngine::nextBuf(float** in, float** out, int inChans, int outChans, unsi
           }
           break;
         case TA_MIDI_CLOCK: {
-          const bool start=midiClockFollower.pulse(midiBufferFrame);
+          const bool start=midiClockFollower.pulse(midiBufferFrame,midiClockPatternOrder>=0);
           const bool restart=midiClockPatternOrder>=0 && midiClockFollower.atDownbeat();
           if (start || restart) {
             curOrder=restart && midiClockPatternOrder<curSubSong->ordersLen ? midiClockPatternOrder : 0;

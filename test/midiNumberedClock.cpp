@@ -16,10 +16,13 @@ int main() {
     for (int cycle: {8,16,32}) {
       const auto width=clock.rowWidth(length,cycle,4,true);
       for (int b=1; b<=cycle; ++b) {
-        assert(clock.rowForBeat(b,width,length)==(b-1)*length/cycle);
+        const int span=cycle==32 ? 16 : cycle;
+        assert(clock.rowForBeat(b,width,length)==(b-1)%span*length/span);
       }
     }
   }
+  assert(clock.rowWidth(128,32,4,true)==8);
+  assert(clock.rowWidth(128,32,3,false)==3);
   assert(clock.rowWidth(128,16,3,false)==3);
   assert(clock.rowWidth(128,16,0,false)==4);
   assert(clock.rowWidth(60,16,4,true)==3.75);

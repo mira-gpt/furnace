@@ -183,6 +183,12 @@ const char* noteInputModes[4]={
   if (noteInputMode==GUI_NOTE_INPUT_MONO) memset(multiIns,-1,7*sizeof(int)); \
   e->setAutoNotePoly(noteInputMode!=GUI_NOTE_INPUT_MONO);
 
+static bool songStartButton(const ImVec2& size=ImVec2(0,0)) {
+  const bool pressed=ImGui::Button(ICON_FA_STEP_BACKWARD "##SongStart",size);
+  if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s",_("Play song from the beginning"));
+  return pressed;
+}
+
 void FurnaceGUI::drawMobileControls() {
   float timeScale=60.0*ImGui::GetIO().DeltaTime;
   if (dragMobileMenu) {
@@ -376,6 +382,8 @@ void FurnaceGUI::drawMobileControls() {
 
     if (!portrait) ImGui::Separator();
 
+    if (portrait) ImGui::SameLine();
+    if (songStartButton(buttonSize)) doAction(GUI_ACTION_PLAY_START);
     pushToggleColors(e->isPlaying());
     if (portrait) ImGui::SameLine();
     if (ImGui::Button(ICON_FA_PLAY "##Play",buttonSize)) {
@@ -713,7 +721,7 @@ void FurnaceGUI::drawEditControls() {
     bool stretch=e->getMidiAutoStretch();
     if (ImGui::Checkbox(_("Auto Stretch"),&stretch)) e->setMidiAutoStretch(stretch);
     if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip("%s",_("Fit one pattern to one MIDI cycle (16 beats in Lead). Disable to use the primary row highlight."));
+      ImGui::SetTooltip("%s",_("Fit one pattern per MIDI cycle, or two per 32-beat cycle. Disable to use the primary row highlight."));
     }
   };
   switch (settings.controlLayout) {
@@ -771,6 +779,8 @@ void FurnaceGUI::drawEditControls() {
           ImGui::EndTable();
         }
 
+        if (songStartButton()) doAction(GUI_ACTION_PLAY_START);
+        ImGui::SameLine();
         pushToggleColors(e->isPlaying());
         if (ImGui::Button(ICON_FA_PLAY "##Play")) {
           play();
@@ -845,6 +855,8 @@ void FurnaceGUI::drawEditControls() {
         if (ImGui::IsItemHovered()) {
           ImGui::SetTooltip(_("Stop"));
         }
+        ImGui::SameLine();
+        if (songStartButton()) doAction(GUI_ACTION_PLAY_START);
         ImGui::SameLine();
         pushToggleColors(e->isPlaying());
         if (ImGui::Button(ICON_FA_PLAY "##Play")) {
@@ -971,6 +983,7 @@ void FurnaceGUI::drawEditControls() {
     case 2: // compact vertical
       if (ImGui::Begin("Play/Edit Controls",&editControlsOpen,ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse|globalWinFlags,_("Play/Edit Controls"))) {
         ImVec2 buttonSize=ImVec2(ImGui::GetContentRegionAvail().x,0.0f);
+        if (songStartButton(buttonSize)) doAction(GUI_ACTION_PLAY_START);
         pushToggleColors(e->isPlaying());
         if (ImGui::Button(ICON_FA_PLAY "##Play",buttonSize)) {
           play();
@@ -1108,6 +1121,8 @@ void FurnaceGUI::drawEditControls() {
       break;
     case 3: // split
       if (ImGui::Begin("Play Controls",&editControlsOpen,ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse|globalWinFlags,_("Play Controls"))) {
+        if (songStartButton()) doAction(GUI_ACTION_PLAY_START);
+        ImGui::SameLine();
         if (e->isPlaying()) {
           pushToggleColors(true);
           if (ImGui::Button(ICON_FA_STOP "##Stop")) {

@@ -6,9 +6,11 @@ int main() {
     for (bool lead: {false,true}) {
       for (bool dbl: {false,true}) {
         MelodyGrid grid(length,16,4,true,dbl,lead);
+        MelodyGrid phrase(length,32,4,true,dbl,lead);
         const int stride=length/64*(dbl && !lead ? 2 : 1);
         for (int step=0; step<128; ++step) {
           assert(grid.noteForStep(step,[](int row) { return row; })==step*stride%length);
+          if (!lead) assert(phrase.noteForStep(step,[](int row) { return row; })==step*stride%length);
           const int last=(step+1)*stride%length;
           const int tail=last==0 ? length-1 : last-1;
           assert(grid.noteForStep(step,[tail](int row) { return row==tail ? 60 : 180; })==60);

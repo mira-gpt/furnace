@@ -10,6 +10,10 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
 
+#: src/gui/editControls.cpp
+msgid "Play song from the beginning"
+msgstr "Lied von vorne abspielen"
+
 #: src/engine/fileOps/ppc.cpp:139 src/engine/fileOps/pvi.cpp:155
 #: src/engine/fileOps/p.cpp:121 src/engine/fileOps/pps.cpp:113
 #: src/engine/fileOps/pzi.cpp:151 src/engine/fileOps/p86.cpp:139

@@ -1527,7 +1527,8 @@ void FurnaceGUI::drawModLibrary() {
     }
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Filter löschen");
     const bool filtered=modLibraryFavoritesOnly || !modLibraryFilter.empty();
-    if (changed || rescan) {
+    if (changed || rescan || (modLibraryFavoritesOnly && modLibraryFavoritesChanged)) {
+      modLibraryFavoritesChanged=false;
       modLibraryMatches.clear();
       if (filtered) {
         for (int i=0; i<(int)modLibraryFiles.size(); ++i) {

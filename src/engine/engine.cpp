@@ -2019,6 +2019,11 @@ bool DivEngine::play() {
     BUSY_END;
     return true;
   }
+  if (getMidiClockFollow()) {
+    midiClockPatternOrder=curOrder;
+    BUSY_END;
+    return true;
+  }
   curOrder=prevOrder;
   sPreview.sample=-1;
   sPreview.wave=-1;
@@ -2124,8 +2129,7 @@ bool DivEngine::playToRow(int row, int order) {
   }
   const int selectedOrder=order>=0 ? order : curOrder;
   if (row==0 && getMidiClockFollow()) {
-    // Keep counting master pulses while stopped. Don't start off-grid if the
-    // clock hasn't sent its initial Start yet.
+    // Queue the order until the follower observes a downbeat.
     midiClockPatternOrder=selectedOrder<curSubSong->ordersLen ? selectedOrder : 0;
     BUSY_END;
     return true;

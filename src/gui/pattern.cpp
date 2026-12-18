@@ -469,7 +469,7 @@ void FurnaceGUI::drawPattern() {
     const float phonesWidth=ImGui::GetFrameHeight();
     const float liveWidth=showPatternVolume ? ImGui::CalcTextSize("Live 0%").x+ImGui::CalcTextSize("Live 100%").x+
       4.0f*ImGui::GetStyle().FramePadding.x+2.0f*toolbarGap : 0.0f;
-    const float toolbarWidth=MAX(0.0f,winRect.Max.x-volumePos.x-4.0f*dpiScale-4.0f*toolbarGap-dblWidth-phonesWidth-liveWidth);
+    const float toolbarWidth=MAX(0.0f,winRect.Max.x-volumePos.x-4.0f*dpiScale-5.0f*toolbarGap-dblWidth-2.0f*phonesWidth-liveWidth);
     const float widthScale=MIN(dpiScale,toolbarWidth/399.0f);
     ImGui::SetNextItemWidth(MAX(1.0f,185.0f*widthScale));
     float masterPercent=e->song.masterVol*100.0f;
@@ -593,6 +593,21 @@ void FurnaceGUI::drawPattern() {
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
       ImGui::SetTooltip("%s",phones<0 ? _("Select an available headphone device in Settings > Audio (SDL).") :
         phones==1 ? _("Headphones only. Click to return to main output.") : _("Switch to headphones only."));
+    }
+    ImGui::SameLine();
+    const bool favorite=modLibraryFavorites.count(curFileName)!=0;
+    ImGui::BeginDisabled(curFileName.empty());
+    if (favorite) ImGui::PushStyleColor(ImGuiCol_Text,IM_COL32(255,196,40,255));
+    if (ImGui::Button(favorite ? ICON_FA_STAR "###SongFavorite" : ICON_FA_STAR_O "###SongFavorite",ImVec2(phonesWidth,0))) {
+      if (favorite) modLibraryFavorites.erase(curFileName);
+      else modLibraryFavorites.insert(curFileName);
+      modLibraryFavoritesChanged=true;
+    }
+    if (favorite) ImGui::PopStyleColor();
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip("%s",curFileName.empty() ? "Zuerst einen Song laden oder speichern" :
+        favorite ? "Aktuellen Song aus Favoriten entfernen" : "Aktuellen Song als Favorit markieren");
     }
     ImGui::PopFont();
 

@@ -12,12 +12,19 @@ class DivMidiClockFollower {
   double pulseSeconds=0.0, trackerPulse=0.0, phaseCorrection=0.0;
   unsigned long long pulses=0;
   bool armed=false, running=false;
+  int idlePhase=-1;
 
 public:
   bool active() const { return running; }
   double bpm() const { return running && pulseSeconds>0.0 ? 60.0/(24.0*pulseSeconds) : 0.0; }
   // Mixxx's manual downbeat and global grid use four beats per bar.
   bool atDownbeat() const { return running && pulses%96==0; }
+
+  // Mixxx may already be running when the input opens. Track its M1
+  // markers while idle without starting playback until the user asks.
+  void marker(int beat) {
+    if (!armed && !running) idlePhase=((beat-1)%4)*24;
+  }
 
   void reanchorTracker() {
     trackerPulse=static_cast<double>(pulses);
@@ -29,6 +36,7 @@ public:
   }
 
   void start(double frame, double rate) {
+    idlePhase=-1;
     if (late(frame,rate)) pulseSeconds=0.0;
     armed=true;
     running=false;
@@ -39,8 +47,21 @@ public:
     lastPulseTime=-1.0;
   }
 
-  bool pulse(double frame) {
-    if (!armed && !running) return false;
+  bool pulse(double frame, bool localPlay=false) {
+    if (!armed && !running) {
+      if (idlePhase>=0 && (!localPlay || idlePhase!=0)) {
+        lastPulseFrame=frame;
+        idlePhase=(idlePhase+1)%96;
+        return false;
+      }
+      if (!localPlay) return false;
+      // Plain clock without markers: this pulse is our local origin.
+      armed=true;
+      idlePhase=-1;
+      pulses=0;
+      pulseSeconds=0.0;
+      lastPulseTime=-1.0;
+    }
     if (lastPulseTime>=0.0) {
       const double interval=messageTime-lastPulseTime;
       if (interval>=0.005 && interval<=0.25) {
@@ -59,6 +80,9 @@ public:
   }
 
   bool stop() {
+    idlePhase=-1;
+    lastPulseFrame=-1.0;
+    pulseSeconds=0.0;
     const bool wasRunning=running;
     running=false;
     armed=false;

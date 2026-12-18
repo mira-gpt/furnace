@@ -50,6 +50,26 @@ int main() {
   assert(!clock.stop()); // Stop cancels a Start before its first pulse.
   assert(!clock.pulse(83000));
 
+  // Open the MIDI input mid-song, after the sender's Start message.
+  DivMidiClockFollower idle;
+  for (int i=0; i<72; ++i) {
+    if (i%24==0) idle.marker(2+i/24);
+    idle.advance(1.0/48.0);
+    assert(!idle.pulse(i*1000,i>=12));
+    assert(!idle.active());
+  }
+  idle.marker(5);
+  assert(idle.pulse(72000,true));
+  assert(idle.atDownbeat());
+  idle.advance(1.0/48.0);
+  assert(!idle.pulse(73000));
+  assert(std::abs(idle.bpm()-120.0)<0.001);
+  assert(idle.stop());
+  assert(!idle.pulse(74000));
+  // With no markers, a local request can use the next plain clock pulse.
+  assert(idle.pulse(75000,true));
+  assert(idle.atDownbeat());
+
   // A local pattern restart can bind to the next bar without resetting
   // the MIDI phase or waiting for the sender to issue another Start.
   DivMidiClockFollower restart;
