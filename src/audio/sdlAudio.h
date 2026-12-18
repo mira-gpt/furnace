@@ -23,6 +23,8 @@
 class TAAudioSDL: public TAAudio {
   SDL_AudioSpec ac, ar;
   SDL_AudioDeviceID ai;
+  SDL_AudioDeviceID headphones=0;
+  bool monitoring=false;
   bool audioSysStarted;
 
   public:
@@ -31,6 +33,7 @@ class TAAudioSDL: public TAAudio {
     void* getContext();
     bool quit();
     bool setRun(bool run);
+    int specialCommand(TAAudioCommand which) override;
     std::vector<String> listAudioDevices();
     bool init(TAAudioDesc& request, TAAudioDesc& response);
     TAAudioSDL():

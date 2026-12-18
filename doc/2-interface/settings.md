@@ -111,6 +111,7 @@ click on either the **OK** or **Apply** button to save your settings.
     - MME: an old audio API. doesn't have Exclusive Mode.
     - Core Audio: the only choice in macOS.
     - ALSA: low-level audio output on Linux. may prevent other applications from using your audio device.
+- **Headphones** (SDL): choose a second output and click Apply. Choose an explicit main Device so the system default cannot point to the headphones too. The headphone button beside DblSpeed switches the entire tracker between the two outputs. It is disabled if the second device could not be opened. Furnace starts on the main output.
 - **Sample rate**: audio output rate.
   - a lower rate decreases quality and isn't really beneficial.
   - if using PortAudio backend, be careful about this value.

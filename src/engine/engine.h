@@ -32,6 +32,7 @@
 #include "filePlayer.h"
 #include "midiClockFollower.h"
 #include "midiNumberedClock.h"
+#include "midiClockLead.h"
 #include "../audio/taAudio.h"
 #include "blip_buf.h"
 #include <functional>
@@ -734,6 +735,13 @@ class DivEngine {
   DivMidiClockFollower midiClockFollower;
   // Audio timeline state, protected by isBusy; the GUI reads atomic mode and tempo.
   std::atomic<int> midiNumberedSync{0}; // off, waiting, locked
+  std::atomic<bool> midiLead{false};
+  std::atomic<bool> midiAutoStretch{true};
+  std::atomic<bool> doubleSpeed{false};
+  int playbackFactor() const {
+    return !exporting && !skipping && !freelance && getDoubleSpeed() ? 2 : 1;
+  }
+  DivMidiClockLead midiClockLead;
   double midiNumberedTime=0.0;
   DivMidiNumberedClock midiNumberedClock;
   // low-latency mode runs the engine at ~1000Hz and mitigates delay in note preview events.
@@ -858,6 +866,7 @@ class DivEngine {
   unsigned char walked[8192];
   // stores which chsnnels are muted.
   bool isMuted[DIV_MAX_CHANS];
+  std::atomic<unsigned char> liveChannelVolume[DIV_MAX_CHANS];
   // isBusy: general busy lock, used by the audio engine.
   // saveLock: save lock, used to prevent concurrent saves (e.g. backup thread).
   // playPosLock: taken when the playback position is changing.
@@ -1013,8 +1022,8 @@ class DivEngine {
    * called by nextTick().
    */
   void nextRow();
-  void applyPatternVolumes(int order);
-  void applyPatternVolume(int ch, int order);
+  void applyLiveVolumes();
+  void applyLiveVolume(int ch);
   /**
    * process the next tick.
    * @param noAccum set during playSub() and "reset" loop modality, ensuring the seek process does not alter the song playback time.
@@ -1726,6 +1735,12 @@ class DivEngine {
     // get channel flags
     unsigned int getChannelFlags(int ch);
     bool supportsPatternVolume(int ch) const;
+    int getLiveChannelVolume(int ch) const {
+      return liveChannelVolume[ch].load(std::memory_order_relaxed);
+    }
+    void setLiveChannelVolume(int ch, int percent) {
+      liveChannelVolume[ch].store(CLAMP(percent,0,100),std::memory_order_relaxed);
+    }
 
     // get preferred instrument type
     DivInstrumentType getPreferInsType(int ch);
@@ -2195,9 +2210,22 @@ class DivEngine {
     void setMidiClockFollow(bool value);
     bool getMidiClockFollow() const {
       return midiClockFollow.load(std::memory_order_relaxed) &&
-             !midiClockInternalOverride.load(std::memory_order_relaxed);
+             !midiClockInternalOverride.load(std::memory_order_relaxed) && !getMidiLead();
     }
-    void setMidiNumberedSync(bool value);
+    enum class MidiSyncMode { Internal, Follow, Lead };
+    void setMidiSyncMode(MidiSyncMode mode);
+    void setMidiAutoStretch(bool enabled);
+    bool getMidiAutoStretch() const { return midiAutoStretch.load(std::memory_order_relaxed); }
+    bool getDoubleSpeed() const { return doubleSpeed.load(std::memory_order_relaxed); }
+    int getMidiCycleLength() {
+      int length=16;
+      if (getMidiNumberedSync()) {
+        lockEngine([&]() { length=midiNumberedClock.cycleLength(); });
+      }
+      return length;
+    }
+    void setDoubleSpeed(bool enabled) { doubleSpeed.store(enabled,std::memory_order_relaxed); }
+    bool getMidiLead() const { return midiLead.load(std::memory_order_relaxed); }
     int getMidiNumberedSync() const { return midiNumberedSync.load(std::memory_order_relaxed); }
     float getMidiInputBPM() const { return midiInputBPM.load(std::memory_order_relaxed); }
 
@@ -2403,6 +2431,7 @@ class DivEngine {
       tg100ROM(NULL),
       mu5ROM(NULL) {
       memset(isMuted,0,DIV_MAX_CHANS*sizeof(bool));
+      for (auto& level: liveChannelVolume) level.store(100,std::memory_order_relaxed);
       memset(keyHit,0,DIV_MAX_CHANS*sizeof(bool));
       memset(vibTable,0,64*sizeof(short));
       memset(tremTable,0,128*sizeof(short));

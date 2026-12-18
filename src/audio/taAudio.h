@@ -47,7 +47,9 @@ enum TAAudioDeviceStatus {
 
 enum TAAudioCommand {
   // open control panel for audio device
-  TA_AUDIO_CMD_SETUP=0
+  TA_AUDIO_CMD_SETUP=0,
+  TA_AUDIO_CMD_HEADPHONE_STATUS,
+  TA_AUDIO_CMD_HEADPHONE_TOGGLE
 };
 
 enum TAAudioFormat {
@@ -66,7 +68,7 @@ enum TAAudioFormat {
 };
 
 struct TAAudioDesc {
-  String name, deviceName;
+  String name, deviceName, headphoneDevice;
   double rate;
   unsigned int bufsize, fragments;
   unsigned char inChans, outChans;

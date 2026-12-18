@@ -36,6 +36,11 @@ public:
   }
 
   void reset() { *this=DivMidiNumberedClock(); }
+  int cycleLength() const { return cycle>0 ? cycle : 16; }
+  static double rowWidth(int rows, int beats, int highlight, bool stretch) {
+    if (stretch && rows>0 && beats>0) return static_cast<double>(rows)/beats;
+    return highlight>0 ? highlight : 4;
+  }
   void start() { reset(); startPending=true; }
   double bpm() const { return pulseSeconds>0.0 ? 60.0/(pulsesPerBeat*pulseSeconds) : 0.0; }
 
@@ -88,11 +93,15 @@ public:
     const auto distance=pulseIndex-markerPulse;
     const bool matches=markerPulse>=0 && cycle==pendingCycle && distance%pulsesPerBeat==0 &&
       (markerBeat-1+distance/pulsesPerBeat)%cycle+1==pendingBeat;
+    // A live beat correction changes the marker origin, not song transport.
+    // A real Start or clock loss resets markerPulse before the next join.
+    const bool locked=markerPulse>=0 && nextBeatPulse<0 && cycle==pendingCycle;
+    const bool rejoin=!matches && !locked;
     if (transportStart && pendingBeat==1) {
       nextBeatPulse=0;
       nextBeat=1;
       cycle=pendingCycle;
-    } else if (!matches) {
+    } else if (rejoin) {
       nextBeatPulse=pulseIndex+pulsesPerBeat;
       nextBeat=pendingBeat%pendingCycle+1;
       scheduledJoinFrame=-1.0;
@@ -100,7 +109,7 @@ public:
     }
     markerPulse=pulseIndex;
     markerBeat=pendingBeat;
-    return !matches;
+    return rejoin;
   }
 
   bool expired(double frame, double rate, double bufferSize) const {
@@ -145,8 +154,8 @@ public:
     return (1.0+correction)/(pulseSeconds*pulsesPerTick);
   }
 
-  static int rowForBeat(int beat, int rowsPerBeat, int rowsInSpan) {
-    return (beat-1)*rowsPerBeat%rowsInSpan;
+  static int rowForBeat(int beat, double rowsPerBeat, int rowsInSpan) {
+    return static_cast<int>(std::lround((beat-1)*rowsPerBeat))%rowsInSpan;
   }
 };
 

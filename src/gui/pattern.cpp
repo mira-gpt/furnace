@@ -174,6 +174,11 @@ void FurnaceGUI::drawPattern() {
   }
 
   bool inhibitMenu=false;
+  auto resetVolume=[&inhibitMenu]() {
+    if (!ImGui::IsItemClicked(ImGuiMouseButton_Right)) return false;
+    inhibitMenu=true;
+    return true;
+  };
   SelectionPoint menuTarget(-1,0,-1,-1);
   SelectionPoint headerMenuTarget(-1,0,-1,-1);
 
@@ -459,25 +464,37 @@ void FurnaceGUI::drawPattern() {
     ImGui::PushFont(mainFont);
     ImGui::SetCursorScreenPos(volumePos);
     const float toolbarGap=ImGui::GetStyle().ItemSpacing.x;
-    const float toolbarWidth=MAX(0.0f,winRect.Max.x-volumePos.x-4.0f*dpiScale-2.0f*toolbarGap);
+    const float dblWidth=ImGui::CalcTextSize("DblSpeed OFF").x+2.0f*ImGui::GetStyle().FramePadding.x;
+    const float phonesWidth=ImGui::GetFrameHeight();
+    const float toolbarWidth=MAX(0.0f,winRect.Max.x-volumePos.x-4.0f*dpiScale-4.0f*toolbarGap-dblWidth-phonesWidth);
     const float widthScale=MIN(dpiScale,toolbarWidth/399.0f);
     ImGui::SetNextItemWidth(MAX(1.0f,185.0f*widthScale));
     float masterPercent=e->song.masterVol*100.0f;
-    if (ImGui::SliderFloat("##PatternMaster", &masterPercent, 0.0f, 300.0f,
-                          _("Master %.0f%%"), ImGuiSliderFlags_AlwaysClamp)) {
+    bool masterChanged=ImGui::SliderFloat("##PatternMaster", &masterPercent, 0.0f, 300.0f,
+                          _("Master %.0f%%"), ImGuiSliderFlags_AlwaysClamp);
+    if (resetVolume() && masterPercent!=100.0f) {
+      masterPercent=100.0f;
+      masterChanged=true;
+    }
+    if (masterChanged) {
       e->lockEngine([this,masterPercent]() { e->song.masterVol=masterPercent/100.0f; });
       MARK_MODIFIED;
     }
     if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip("%s",_("Song master volume (shared with Mixer). 100% is unity gain."));
-      if (ImGui::IsMouseClicked(ImGuiMouseButton_Right)) inhibitMenu=true;
+      ImGui::SetTooltip("%s",_("Song master volume (shared with Mixer). Right-click to reset to 100%."));
     }
     const bool externalTempo=e->getMidiNumberedSync()!=0 || e->getMidiClockFollow();
     const bool playing=e->isPlaying();
     const auto* sub=e->curSubSong;
-    const float bpmPerHz=calcBPM(playing ? e->getSpeeds() : sub->speeds,1.0f,
+    float bpmPerHz=calcBPM(playing ? e->getSpeeds() : sub->speeds,1.0f,
       playing ? e->getVirtualTempoN() : sub->virtualTempoN,
       playing ? e->getVirtualTempoD() : sub->virtualTempoD);
+    if (e->getMidiLead() && e->getMidiAutoStretch()) {
+      bpmPerHz*=DivMidiNumberedClock::rowWidth(sub->patLen,16,sub->hilightA,false)/
+        DivMidiNumberedClock::rowWidth(sub->patLen,16,sub->hilightA,true);
+    }
+    const bool dblSpeed=e->getDoubleSpeed();
+    if (dblSpeed) bpmPerHz*=2.0f;
     float bpm=externalTempo ? e->getMidiInputBPM() : bpmPerHz*(playing ? e->getCurHz() : sub->hz);
     const bool waitingForClock=externalTempo && bpm<=0.0f;
     const auto tempoTooltip=[&] {
@@ -538,6 +555,30 @@ void FurnaceGUI::drawPattern() {
     }
     tempoTooltip();
     ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (dblSpeed) ImGui::PushStyleColor(ImGuiCol_Button,ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+    if (ImGui::Button(dblSpeed ? "DblSpeed ON###DblSpeed" : "DblSpeed OFF###DblSpeed",ImVec2(dblWidth,0))) {
+      e->setDoubleSpeed(!dblSpeed);
+    }
+    if (dblSpeed) ImGui::PopStyleColor();
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("%s",_("Double playback speed. MIDI Follow plays twice as many rows per beat; Lead sends double tempo."));
+    }
+    ImGui::SameLine();
+    const int phones=e->audioBackendCommand(TA_AUDIO_CMD_HEADPHONE_STATUS);
+    ImGui::BeginDisabled(phones<0);
+    if (phones==1) ImGui::PushStyleColor(ImGuiCol_Button,ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+    if (ImGui::Button(ICON_FA_HEADPHONES "##PatternHeadphones",ImVec2(phonesWidth,0))) {
+      if (e->audioBackendCommand(TA_AUDIO_CMD_HEADPHONE_TOGGLE)<0) {
+        showError(_("Output unavailable. Check your audio settings."));
+      }
+    }
+    if (phones==1) ImGui::PopStyleColor();
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip("%s",phones<0 ? _("Select an available headphone device in Settings > Audio (SDL).") :
+        phones==1 ? _("Headphones only. Click to return to main output.") : _("Switch to headphones only."));
+    }
     ImGui::PopFont();
 
     // Frozen toolbar above the row numbers.
@@ -1288,27 +1329,21 @@ void FurnaceGUI::drawPattern() {
 
         selectPatternAt(historyOrder,i,selectedPattern,copyPattern);
         if (showPatternVolume) {
-          const int slot=e->curOrders->ord[i][historyOrder];
-          int percent=e->curPat[i].getPattern(slot,false)->volumePercent;
+          int percent=e->getLiveChannelVolume(i);
           ImGui::SetCursorScreenPos(ImVec2(minAreaHeader.x,ImGui::GetCursorScreenPos().y));
           ImGui::PushID(7000+i);
-          ImGui::PushID(historyOrder*DIV_MAX_PATTERNS+slot);
           ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,ImVec2(0.0f,1.0f*dpiScale));
           ImGui::SetNextItemWidth(sizeHeader.x);
           ImGui::BeginDisabled(!e->supportsPatternVolume(i));
-          if (ImGui::SliderInt("##PatternVolume",&percent,0,100,"%d%%",ImGuiSliderFlags_AlwaysClamp)) {
-            e->lockEngine([this,i,slot,percent]() {
-              e->curPat[i].getPattern(slot,true)->volumePercent=(unsigned char)percent;
-            });
-            MARK_MODIFIED;
+          if (ImGui::SliderInt("##LiveChannelVolume",&percent,0,100,"%d%%",ImGuiSliderFlags_AlwaysClamp)) {
+            e->setLiveChannelVolume(i,percent);
           }
+          if (resetVolume()) e->setLiveChannelVolume(i,100);
           ImGui::EndDisabled();
           if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip(_("Pattern %02X volume for this channel; does not change note volumes."),slot);
-            if (ImGui::IsMouseClicked(ImGuiMouseButton_Right)) inhibitMenu=true;
+            ImGui::SetTooltip("%s",_("Live channel volume. Stays across patterns and is not saved with the song. Right-click to reset to 100%."));
           }
           ImGui::PopStyleVar();
-          ImGui::PopID();
           ImGui::PopID();
         }
         int gate=keyboardGate[i].load(std::memory_order_relaxed);
@@ -1330,8 +1365,8 @@ void FurnaceGUI::drawPattern() {
           keyboardVolume[i].store(keyboardPercent,std::memory_order_relaxed);
         }
         if (ImGui::IsItemHovered()) {
-          ImGui::SetTooltip("%s",_("Keyboard volume relative to the channel level. Edit mode writes a value capped at the chip's maximum."));
-          if (ImGui::IsMouseClicked(ImGuiMouseButton_Right)) inhibitMenu=true;
+          ImGui::SetTooltip("%s",_("Keyboard volume relative to the channel level. Edit mode writes a value capped at the chip's maximum. Right-click to reset to 100%."));
+          if (resetVolume()) keyboardVolume[i].store(100,std::memory_order_relaxed);
         }
         const int assigned=liveInstrumentIndex(i);
         const String instrumentLabel=assigned>=0

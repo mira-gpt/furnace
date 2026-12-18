@@ -9,6 +9,13 @@ tick rate without changing the groove. Tempo effects in the pattern still
 apply. With external MIDI sync, both controls are read-only and show the
 incoming tempo to two decimal places (or a dash while waiting for a clock).
 
+**DblSpeed** toggles live playback between normal and double speed without
+editing the song or changing sample pitch. It starts off and does not affect
+exports. In MIDI Lead, the displayed tempo and outgoing clock double. In
+Follow, the display keeps showing the incoming BPM, but the tracker plays
+twice as many rows per beat. With 64 rows stretched over 16 beats, that's
+8 rows per beat instead of 4.
+
 ![pattern view](pattern.png)
 
 a pattern consists of columns ("channels") and numbered rows.
@@ -33,13 +40,20 @@ to select an area, press and hold the left mouse button. then drag the mouse and
 
 you can select multiple entire rows at once by clicking and dragging on row numbers.
 
-right-clicking within the pattern view brings up a pop-up menu with most options from the [edit menu](../2-interface/menu-bar.md).
+Right-click **Master**, a live channel fader or the keyboard **Vol** slider
+to reset just that control to 100%. Elsewhere in the pattern, right-clicking
+opens a pop-up menu with most options from the [edit menu](../2-interface/menu-bar.md).
 
 **Clear Channel Pattern...** also appears when you right-click the pattern number
 in a channel header (between `<` and `>`). It clears that channel's pattern slot
-without changing the order, pattern volume, or other channels. Orders
+without changing the order, live channel volume, or other channels. Orders
 that reuse the slot on that channel also see the cleared pattern. Use **Undo**
 to restore the notes and effects.
+
+On Amiga and ES5506 channels, the percentage slider under the pattern number
+is a live channel fader. It stays put across pattern changes and loops, starts
+at 100% when Furnace launches, and is not saved with the song. The separate
+keyboard volume control still adjusts preview notes.
 
 the trash button next to `++` opens **Delete Pattern**. It clears the current order's pattern data on all channels, including hidden channels, without removing the order. Other orders that reuse those patterns will be affected too. Use **Undo** to restore the data. The Delete key still edits the current cell or selection.
 During playback, deleting a note on the sounding row cuts it if it is still active; playback continues, and Delete does not preview the note.

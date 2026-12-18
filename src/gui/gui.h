@@ -35,6 +35,7 @@
 #endif
 #include <initializer_list>
 #include <deque>
+#include <set>
 #include <atomic>
 #include <future>
 #include <memory>
@@ -1816,8 +1817,11 @@ class FurnaceGUI {
 
   String workingDir, fileName, clipboard, warnString, errorString, lastError, curFileName, nextFile, sysSearchQuery, newSongQuery, paletteQuery, sampleBankSearchQuery;
   String workingDirSong, workingDirIns, workingDirWave, workingDirSample, workingDirAudioExport;
-  String modLibraryDir, modLibraryScannedDir, modLibraryError;
+  String modLibraryDir, modLibraryScannedDir, modLibraryError, modLibraryFilter;
   std::vector<String> modLibraryFiles;
+  std::vector<int> modLibraryMatches;
+  std::set<String> modLibraryFavorites;
+  bool modLibraryFavoritesOnly=false;
   bool modLibraryScanned=false;
   std::vector<String> myInstrumentFiles, myInstrumentFolders;
   String myInstrumentFilter, newInstrumentFolder;
@@ -2209,6 +2213,7 @@ class FurnaceGUI {
     String headFontPath;
     String patFontPath;
     String audioDevice;
+    String headphoneDevice;
     String midiInDevice;
     String midiOutDevice;
     String renderBackend;

@@ -71,6 +71,7 @@
 #include "actionUtil.h"
 #if defined(__linux__) && !defined(__ANDROID__)
 #include "dogSocket.h"
+#include "melodyGrid.h"
 #endif
 
 #ifdef HAVE_SNDFILE
@@ -4889,6 +4890,31 @@ bool FurnaceGUI::loop() {
     input>>cmd;
     const int channels=e->getTotalChannelCount();
     const bool external=e->getMidiNumberedSync()!=0 || e->getMidiClockFollow();
+    if (cmd=="melody" || cmd=="melody64" || cmd=="melody64next") {
+      const bool full=cmd!="melody";
+      const int stepOffset=cmd=="melody64next" ? 64 : 0;
+      int ch=cursor.xCoarse;
+      if (line!=cmd) {
+        if (!(input>>a) || input>>extra || a<1 || a>channels) return "error channel";
+        ch=a-1;
+      }
+      if (ch<0 || ch>=channels || curOrder<0 || curOrder>=e->curSubSong->ordersLen ||
+          (!full && (cursor.y<0 || cursor.y>=e->curSubSong->patLen))) return "error cursor";
+      const int first=full ? 0 : cursor.y/16*16;
+      const auto* sub=e->curSubSong;
+      const MelodyGrid grid(sub->patLen,full ? e->getMidiCycleLength() : 16,sub->hilightA,
+        e->getMidiAutoStretch(),e->getDoubleSpeed(),e->getMidiLead());
+      const DivPattern* pat=e->curPat[ch].getPattern(e->curOrders->ord[ch][curOrder],false);
+      const auto noteAt=[pat](int row) { return pat->newData[row][DIV_PAT_NOTE]; };
+      std::string result=fmt::sprintf("ok channel=%d order=%d row=%d notes=",ch+1,curOrder,first);
+      for (int i=0; i<(full ? 64 : 16); i++) {
+        if (i) result+=' ';
+        const int n=full ? grid.noteForStep(stepOffset+i,noteAt) : (first+i<sub->patLen ? noteAt(first+i) : -1);
+        // Tracker pitch numbers, C-0 = 60. Only pitched attacks become steps.
+        result+=(n>=0 && n<180) ? std::to_string(n) : "-";
+      }
+      return result;
+    }
     if (cmd=="channel" || cmd=="new" || cmd=="copy" || cmd=="prev" || cmd=="clear") {
       if (!(input>>a) || input>>extra || a<1 || a>channels) return "error channel";
       if (curOrder<0 || curOrder>=e->curSubSong->ordersLen) return "error order";
@@ -4921,12 +4947,13 @@ bool FurnaceGUI::loop() {
       return fmt::sprintf("ok channel=%d order=%d pattern=%02X",a,curOrder,b);
     }
     if (cmd=="vol" || cmd=="play" || cmd=="sync") {
-      if (!(input>>a) || input>>extra || a<0 || a>(cmd=="vol" ? 300 : 1)) return "error value";
+      if (!(input>>a) || input>>extra || a<0 || a>(cmd=="vol" ? 300 : cmd=="sync" ? 2 : 1)) return "error value";
       if (cmd=="vol") {
         e->lockEngine([this,a]() { e->song.masterVol=a/100.0f; });
         MARK_MODIFIED;
       } else if (cmd=="sync") {
-        e->setMidiNumberedSync(a!=0);
+        using Mode=DivEngine::MidiSyncMode;
+        e->setMidiSyncMode(a==2 ? Mode::Lead : a==1 ? Mode::Follow : Mode::Internal);
       } else {
         if (external) return "error external-clock";
         if (a && !e->isPlaying()) play();
@@ -4937,7 +4964,7 @@ bool FurnaceGUI::loop() {
     e->getPlayPos(order,row);
     int sync=e->getMidiNumberedSync();
     return fmt::sprintf("ok play=%d sync=%s midi_bpm=%.2f vol=%.0f channels=%d order=%d row=%d edit_order=%d",
-        (int)e->isPlaying(),sync==2 ? "locked" : sync==1 ? "waiting" : e->getMidiClockFollow() ? "midi" : "off",
+        (int)e->isPlaying(),e->getMidiLead() ? "lead" : sync==2 ? "locked" : sync==1 ? "waiting" : e->getMidiClockFollow() ? "midi" : "off",
         e->getMidiInputBPM(),e->song.masterVol*100,channels,order,row,curOrder);
   };
 #endif
@@ -9511,6 +9538,8 @@ void FurnaceGUI::syncState() {
   workingDirWave=e->getConfString("lastDirWave",workingDir);
   workingDirSample=e->getConfString("lastDirSample",workingDir);
   modLibraryDir=e->getConfString("modLibraryDir",getHomeDir()+"Music"+DIR_SEPARATOR_STR+"AmigaMods");
+  const auto favorites=e->getConfObject().getStringList("modLibraryFavorites",{});
+  modLibraryFavorites=std::set<String>(favorites.begin(),favorites.end());
   workingDirAudioExport=e->getConfString("lastDirAudioExport",workingDir);
   workingDirVGMExport=e->getConfString("lastDirVGMExport",workingDir);
   workingDirS98Export=e->getConfString("lastDirS98Export",workingDir);
@@ -9712,6 +9741,7 @@ void FurnaceGUI::commitState(DivConfig& conf) {
   conf.set("lastDirConfig",workingDirConfig);
   conf.set("lastDirMusic",workingDirMusic);
   conf.set("modLibraryDir",modLibraryDir);
+  conf.set("modLibraryFavorites",std::vector<String>(modLibraryFavorites.begin(),modLibraryFavorites.end()));
   conf.set("lastDirTest",workingDirTest);
 
   // commit last open windows

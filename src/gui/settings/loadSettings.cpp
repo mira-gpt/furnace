@@ -203,6 +203,7 @@ void FurnaceGUI::readConfig(DivConfig& conf, FurnaceGUISettingGroups groups) {
       settings.audioEngine=DIV_AUDIO_SDL;
     }
     settings.audioDevice=conf.getString("audioDevice","");
+    settings.headphoneDevice=conf.getString("headphoneDevice","");
     settings.sdlAudioDriver=conf.getString("sdlAudioDriver","");
     settings.audioQuality=conf.getInt("audioQuality",0);
     settings.audioHiPass=conf.getBool("audioHiPass",1);
@@ -710,6 +711,7 @@ void FurnaceGUI::writeConfig(DivConfig& conf, FurnaceGUISettingGroups groups) {
   if (groups&GUI_SETTINGS_AUDIO) {
     conf.set("audioEngine",String(audioBackends[settings.audioEngine]));
     conf.set("audioDevice",settings.audioDevice);
+    conf.set("headphoneDevice",settings.headphoneDevice);
     conf.set("sdlAudioDriver",settings.sdlAudioDriver);
     conf.set("audioQuality",settings.audioQuality);
     conf.set("audioHiPass",settings.audioHiPass);

@@ -1506,37 +1506,82 @@ void FurnaceGUI::drawModLibrary() {
     bool refresh=ImGui::InputTextWithHint("##ModLibraryDir","Ordner eingeben",&modLibraryDir,
       ImGuiInputTextFlags_EnterReturnsTrue);
     refresh|=ImGui::Button("Aktualisieren");
-    if (!modLibraryScanned || refresh) {
+    ImGui::SameLine();
+    bool changed=ImGui::Checkbox("Nur Favoriten",&modLibraryFavoritesOnly);
+    const bool rescan=!modLibraryScanned || refresh;
+    if (rescan) {
       modLibraryScanned=true;
       modLibraryScannedDir=modLibraryDir;
       modLibraryFiles.clear();
       modLibraryError=listLibraryFiles(modLibraryScannedDir,modLibraryFiles,isAmigaMod) ? "" :
         "Ordner fehlt oder konnte nicht vollständig gelesen werden.";
     }
+    String prefix=modLibraryScannedDir;
+    if (!prefix.empty() && prefix.back()!=DIR_SEPARATOR_STR[0]) prefix+=DIR_SEPARATOR_STR;
+    ImGui::SetNextItemWidth(-ImGui::GetFrameHeight()-ImGui::GetStyle().ItemSpacing.x);
+    changed|=ImGui::InputTextWithHint("##ModLibraryFilter","Filter: Song oder Ordner",&modLibraryFilter);
+    ImGui::SameLine();
+    if (ImGui::Button(ICON_FA_TIMES "##ClearModFilter",ImVec2(ImGui::GetFrameHeight(),0))) {
+      modLibraryFilter.clear();
+      changed=true;
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Filter löschen");
+    const bool filtered=modLibraryFavoritesOnly || !modLibraryFilter.empty();
+    if (changed || rescan) {
+      modLibraryMatches.clear();
+      if (filtered) {
+        for (int i=0; i<(int)modLibraryFiles.size(); ++i) {
+          if (modLibraryFavoritesOnly && !modLibraryFavorites.count(prefix+modLibraryFiles[i])) continue;
+          if (modLibraryFilter.empty() || ImStristr(modLibraryFiles[i].c_str(),nullptr,modLibraryFilter.c_str(),nullptr))
+            modLibraryMatches.push_back(i);
+        }
+      }
+    }
     if (!modLibraryError.empty()) ImGui::TextWrapped("%s",modLibraryError.c_str());
     else if (modLibraryFiles.empty()) ImGui::TextUnformatted("Keine MOD-Dateien gefunden.");
+    if (filtered) ImGui::Text("Treffer: %d / %d",(int)modLibraryMatches.size(),(int)modLibraryFiles.size());
     ImGui::Separator();
+    if (changed || rescan) ImGui::SetNextWindowScroll(ImVec2(0,0));
     if (ImGui::BeginChild("##ModLibraryFiles",ImVec2(0,0),0,ImGuiWindowFlags_HorizontalScrollbar)) {
       ImGui::PushID(modLibraryScannedDir.c_str());
+      int removedRow=-1;
       ImGuiListClipper clipper;
-      clipper.Begin((int)modLibraryFiles.size());
+      clipper.Begin(filtered ? (int)modLibraryMatches.size() : (int)modLibraryFiles.size());
       while (clipper.Step()) {
-        for (int i=clipper.DisplayStart; i<clipper.DisplayEnd; i++) {
+        for (int row=clipper.DisplayStart; row<clipper.DisplayEnd; row++) {
+          const int i=filtered ? modLibraryMatches[row] : row;
           const String& songPath=modLibraryFiles[i];
+          const String path=prefix+songPath;
+          const bool favorite=modLibraryFavorites.count(path)!=0;
           ImGui::PushID(i);
+          if (favorite) ImGui::PushStyleColor(ImGuiCol_Text,IM_COL32(255,196,40,255));
+          bool toggle=ImGui::SmallButton(favorite ? ICON_FA_STAR "###Favorite" : ICON_FA_STAR_O "###Favorite");
+          if (favorite) ImGui::PopStyleColor();
+          if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s",favorite ? "Aus Favoriten entfernen" : "Als Favorit markieren");
+          ImGui::SameLine();
           ImGui::TextUnformatted(songPath.c_str());
           if (ImGui::BeginPopupContextItem("LibrarySongMenu")) {
             if (ImGui::MenuItem(_("Load"))) {
-              openSongFile(modLibraryScannedDir+DIR_SEPARATOR_STR+songPath);
+              openSongFile(path);
             }
             if (ImGui::MenuItem(_("Remix"))) {
-              openSongFile(modLibraryScannedDir+DIR_SEPARATOR_STR+songPath,true);
+              openSongFile(path,true);
             }
+            if (ImGui::MenuItem("Favorit",nullptr,favorite)) toggle=true;
             ImGui::EndPopup();
+          }
+          if (toggle) {
+            if (favorite) {
+              modLibraryFavorites.erase(path);
+              if (modLibraryFavoritesOnly) removedRow=row;
+            } else {
+              modLibraryFavorites.insert(path);
+            }
           }
           ImGui::PopID();
         }
       }
+      if (removedRow>=0) modLibraryMatches.erase(modLibraryMatches.begin()+removedRow);
       ImGui::PopID();
     }
     ImGui::EndChild();

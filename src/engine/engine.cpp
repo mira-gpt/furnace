@@ -1739,6 +1739,8 @@ void DivEngine::syncFilePlayer() {
 }
 
 void DivEngine::playSub(bool preserveDrift, int goalRow) {
+  if (!preserveDrift && getMidiLead()) midiClockLead.stop(output ? output->midiOut : nullptr);
+  const int prevMidiClockCycles=midiClockCycles;
   logV("playSub() called");
   std::chrono::high_resolution_clock::time_point timeStart=std::chrono::high_resolution_clock::now();
   for (int i=0; i<song.systemLen; i++) disCont[i].dispatch->setSkipRegisterWrites(false);
@@ -1755,7 +1757,8 @@ void DivEngine::playSub(bool preserveDrift, int goalRow) {
   prevOrder=0;
   prevRow=0;
   stepPlay=0;
-  int prevDrift, prevMidiClockDrift, prevMidiTimeDrift;
+  int prevDrift, prevMidiTimeDrift;
+  double prevMidiClockDrift;
   prevDrift=clockDrift;
   prevMidiClockDrift=midiClockDrift;
   prevMidiTimeDrift=midiTimeDrift;
@@ -1831,6 +1834,7 @@ void DivEngine::playSub(bool preserveDrift, int goalRow) {
   repeatPattern=oldRepeatPattern;
   if (preserveDrift) {
     clockDrift=prevDrift;
+    if (getMidiLead()) midiClockCycles=prevMidiClockCycles;
     midiClockDrift=prevMidiClockDrift;
     midiTimeDrift=prevMidiTimeDrift;
   } else {
@@ -2023,7 +2027,7 @@ bool DivEngine::play() {
   }
   curMidiTimePiece=0;
   if (output) if (!skipping && output->midiOut!=NULL) {
-    if (midiOutClock && !midiClockFollow.load(std::memory_order_relaxed)) {
+    if (midiOutClock && !getMidiLead() && !midiClockFollow.load(std::memory_order_relaxed)) {
       output->midiOut->send(TAMidiMessage(TA_MIDI_POSITION,(curMidiClock>>7)&0x7f,curMidiClock&0x7f));
     }
     if (midiOutTime) {
@@ -2089,7 +2093,7 @@ bool DivEngine::play() {
       msgData[9]=0xf7;
       output->midiOut->send(msg);
     }
-    if (!midiClockFollow.load(std::memory_order_relaxed)) output->midiOut->send(TAMidiMessage(TA_MIDI_MACHINE_PLAY,0,0));
+    if (!getMidiLead() && !midiClockFollow.load(std::memory_order_relaxed)) output->midiOut->send(TAMidiMessage(TA_MIDI_MACHINE_PLAY,0,0));
   }
   bool didItPlay=playing;
   if (didItPlay) {
@@ -2179,6 +2183,10 @@ void DivEngine::stop() {
 }
 
 void DivEngine::stopPlayback(bool sendTransport) {
+  if (getMidiLead()) {
+    midiClockLead.stop(output ? output->midiOut : nullptr);
+    sendTransport=false;
+  }
   freelance=false;
   if (!playing) {
     //Send midi panic
@@ -2255,7 +2263,8 @@ const char** DivEngine::getRegisterSheet(int sys) {
 
 void DivEngine::reset() {
   if (output) if (output->midiOut!=NULL) {
-    output->midiOut->send(TAMidiMessage(TA_MIDI_MACHINE_STOP,0,0));
+    if (!getMidiLead() && !getMidiNumberedSync() && !getMidiClockFollow())
+      output->midiOut->send(TAMidiMessage(TA_MIDI_MACHINE_STOP,0,0));
     for (int i=0; i<song.chans; i++) {
       if (chan[i].curMidiNote>=0) {
         output->midiOut->send(TAMidiMessage(0x80|(i&15),chan[i].curMidiNote,0));
@@ -3947,6 +3956,7 @@ void DivEngine::setConsoleMode(bool enable, bool statusOut) {
 
 bool DivEngine::switchMaster(bool full) {
   logI("switching output...");
+  const bool wasMonitoring=audioBackendCommand(TA_AUDIO_CMD_HEADPHONE_STATUS)==1;
   deinitAudioBackend(true);
   if (full) {
     quitDispatch();
@@ -3957,6 +3967,11 @@ bool DivEngine::switchMaster(bool full) {
     renderPool=NULL;
   }
   if (initAudioBackend()) {
+    if (wasMonitoring && !want.headphoneDevice.empty() && audioEngine==DIV_AUDIO_SDL &&
+        audioBackendCommand(TA_AUDIO_CMD_HEADPHONE_TOGGLE)!=1) {
+      logE("headphones unavailable; leaving main output paused");
+      return false;
+    }
     for (int i=0; i<song.systemLen; i++) {
       disCont[i].setRates(got.rate);
       disCont[i].setQuality(lowQuality,dcHiPass);
@@ -4002,20 +4017,34 @@ void DivEngine::setMidiClockFollow(bool value) {
   BUSY_END;
 }
 
-void DivEngine::setMidiNumberedSync(bool value) {
+void DivEngine::setMidiAutoStretch(bool enabled) {
   BUSY_BEGIN;
-  if (value!=(getMidiNumberedSync()!=0) || (!value && getMidiClockFollow())) {
+  if (midiAutoStretch.exchange(enabled)!=enabled && getMidiNumberedSync()) {
     if (playing && !freelance) stopPlayback(false);
+    midiNumberedClock.reset();
+    midiClockSampleCarry=0.0;
+    midiNumberedSync.store(1,std::memory_order_relaxed);
+  }
+  BUSY_END;
+  setConf("midiAutoStretch",enabled);
+}
+
+void DivEngine::setMidiSyncMode(MidiSyncMode mode) {
+  BUSY_BEGIN;
+  const bool follow=mode==MidiSyncMode::Follow;
+  const bool lead=mode==MidiSyncMode::Lead;
+  if (follow!=(getMidiNumberedSync()!=0) || lead!=getMidiLead() || getMidiClockFollow()) {
+    if (playing && !freelance) stopPlayback(!getMidiNumberedSync() && !getMidiClockFollow());
     midiNumberedClock.reset();
     midiInputBPM.store(0.0f,std::memory_order_relaxed);
     midiNumberedTime=0.0;
     midiClockFollower.stop();
     midiClockPatternOrder=-1;
     midiClockSampleCarry=0.0;
-    // The toolbar is an explicit choice of numbered MIDI or internal clock.
-    // Do not fall back to standard MIDI when the numbered clock is turned off.
+    // Toolbar selections override the saved MIDI input preference for this session.
     midiClockInternalOverride.store(true,std::memory_order_relaxed);
-    midiNumberedSync.store(value ? 1 : 0,std::memory_order_relaxed);
+    midiNumberedSync.store(follow ? 1 : 0,std::memory_order_relaxed);
+    midiLead.store(lead,std::memory_order_relaxed);
   }
   BUSY_END;
 }
@@ -4157,6 +4186,7 @@ void DivEngine::initDispatch(bool isRender) {
 }
 
 void DivEngine::quitDispatch() {
+  if (getMidiLead()) midiClockLead.stop(output ? output->midiOut : nullptr);
   BUSY_BEGIN;
   logV("terminating dispatch...");
   for (int i=0; i<song.systemLen; i++) {
@@ -4234,6 +4264,7 @@ bool DivEngine::initAudioBackend() {
   metroVol=(float)(getConfInt("metroVol",100))/100.0f;
   previewVol=(float)(getConfInt("sampleVol",50))/100.0f;
   midiOutClock=getConfBool("midiOutClock",0);
+  midiAutoStretch.store(getConfBool("midiAutoStretch",true),std::memory_order_relaxed);
   midiOutTime=getConfBool("midiOutTime",0);
   midiOutTimeRate=getConfInt("midiOutTimeRate",0);
   midiOutProgramChange=getConfBool("midiOutProgramChange",0);
@@ -4315,6 +4346,7 @@ bool DivEngine::initAudioBackend() {
   audioDevs=output->listAudioDevices();
 
   want.deviceName=getConfString("audioDevice","");
+  want.headphoneDevice=getConfString("headphoneDevice","");
   want.bufsize=getConfInt("audioBufSize",1024);
   want.rate=getConfInt("audioRate",44100);
   want.fragments=2;
@@ -4387,6 +4419,7 @@ bool DivEngine::deinitAudioBackend(bool dueToSwitchMaster) {
   if (output!=NULL) {
     logI("closing audio output.");
     output->quit();
+    if (getMidiLead()) midiClockLead.stop(output->midiOut);
     if (output->midiIn) {
       if (output->midiIn->isDeviceOpen()) {
         logI("closing MIDI input.");

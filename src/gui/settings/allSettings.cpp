@@ -1016,6 +1016,7 @@ void FurnaceGUI::initSettings() {
             for (String& i: e->getAudioDevices()) {
               if (ImGui::Selectable(i.c_str(),i==settings.audioDevice)) {
                 settings.audioDevice=i;
+                if (settings.headphoneDevice==i) settings.headphoneDevice.clear();
                 ret=true;
               }
             }
@@ -1024,6 +1025,30 @@ void FurnaceGUI::initSettings() {
         }
         return ret;
       }),
+      SettingEntry(_N("Headphones"),NULL,[this]{
+        bool changed=false;
+        ImGui::BeginDisabled(audioEngineChanged);
+        const char* name=settings.headphoneDevice.empty() ? _("<Disabled>") : settings.headphoneDevice.c_str();
+        if (ImGui::BeginCombo(_("Headphones##AudioHeadphones"),name)) {
+          if (ImGui::Selectable(_("<Disabled>"),settings.headphoneDevice.empty())) {
+            settings.headphoneDevice.clear();
+            changed=true;
+          }
+          for (const String& device: e->getAudioDevices()) {
+            if (device==settings.audioDevice) continue;
+            if (ImGui::Selectable(device.c_str(),device==settings.headphoneDevice)) {
+              settings.headphoneDevice=device;
+              changed=true;
+            }
+          }
+          ImGui::EndCombo();
+        }
+        ImGui::EndDisabled();
+        if (!settings.headphoneDevice.empty() && settings.audioDevice.empty()) {
+          ImGui::TextWrapped("%s",_("Select the main device explicitly to avoid routing both outputs to the same hardware."));
+        }
+        return changed;
+      }).Condition([this]{return settings.audioEngine==DIV_AUDIO_SDL;}),
 #ifdef HAVE_ASIO
       SettingEntry(_N("ASIO control panel"),NULL,[this]{
         if (ImGui::Button(_("Control panel"))) {
@@ -1477,7 +1502,7 @@ void FurnaceGUI::initSettings() {
             settings.midiOutDevice="";
             ret=true;
           }
-          for (String& i: e->getMidiIns()) {
+          for (String& i: e->getMidiOuts()) {
             if (ImGui::Selectable(i.c_str(),i==settings.midiOutDevice)) {
               settings.midiOutDevice=i;
               ret=true;

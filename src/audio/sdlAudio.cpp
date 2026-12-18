@@ -70,6 +70,9 @@ void* TAAudioSDL::getContext() {
 bool TAAudioSDL::quit() {
   if (!initialized) return false;
 
+  if (headphones) SDL_CloseAudioDevice(headphones);
+  headphones=0;
+  monitoring=false;
   if (ai!=0) {
     SDL_CloseAudioDevice(ai);
   }
@@ -90,9 +93,24 @@ bool TAAudioSDL::quit() {
 
 bool TAAudioSDL::setRun(bool run) {
   if (!initialized) return false;
-  SDL_PauseAudioDevice(ai,!run);
+  SDL_PauseAudioDevice(monitoring ? headphones : ai,!run);
   running=run;
   return running;
+}
+
+int TAAudioSDL::specialCommand(TAAudioCommand which) {
+  if (!initialized || !headphones) return -1;
+  if (which==TA_AUDIO_CMD_HEADPHONE_STATUS) return monitoring ? 1 : 0;
+  if (which!=TA_AUDIO_CMD_HEADPHONE_TOGGLE) return -1;
+  SDL_AudioDeviceID target=monitoring ? ai : headphones;
+  if (SDL_GetAudioDeviceStatus(target)==SDL_AUDIO_STOPPED) return -1;
+  // Both devices share the render callback. Only one may advance the tracker.
+  if (running) {
+    SDL_PauseAudioDevice(monitoring ? headphones : ai,1);
+    SDL_PauseAudioDevice(target,0);
+  }
+  monitoring=!monitoring;
+  return monitoring ? 1 : 0;
 }
 
 std::vector<String> TAAudioSDL::listAudioDevices() {
@@ -160,6 +178,13 @@ bool TAAudioSDL::init(TAAudioDesc& request, TAAudioDesc& response) {
   }
 
   const char* backendName=SDL_GetCurrentAudioDriver();
+  if (!request.headphoneDevice.empty() && request.headphoneDevice!=request.deviceName) {
+    SDL_AudioSpec spec=ar;
+    spec.callback=taSDLProcess;
+    spec.userdata=this;
+    headphones=SDL_OpenAudioDevice(request.headphoneDevice.c_str(),0,&spec,NULL,0);
+    if (!headphones) logW("could not open headphone device: %s",SDL_GetError());
+  }
 
   desc.deviceName=request.deviceName;
   if (backendName==NULL) {

@@ -688,17 +688,32 @@ void FurnaceGUI::drawEditControls() {
     const int sync=e->getMidiNumberedSync();
     const bool standardMidi=sync==0 && e->getMidiClockFollow();
     const bool external=sync!=0 || standardMidi;
-    pushToggleColors(external);
-    if (ImGui::Button(sync==2 ? _("Sync: Locked##NumberedClock")
+    const bool lead=e->getMidiLead();
+    pushToggleColors(external || lead);
+    if (ImGui::Button(lead && settings.midiOutDevice.empty() ? _("Lead: No Out##NumberedClock")
+        : lead ? _("Sync: Lead##NumberedClock")
+        : sync==2 ? _("Sync: Locked##NumberedClock")
         : sync==1 ? _("Sync: Waiting##NumberedClock")
         : standardMidi ? _("Sync: MIDI##NumberedClock") : _("Sync: Off##NumberedClock"))) {
-      e->setMidiNumberedSync(!external);
+      using Mode=DivEngine::MidiSyncMode;
+      e->setMidiSyncMode(lead ? Mode::Internal : external ? Mode::Lead : Mode::Follow);
     }
     popToggleColors();
     if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip("%s",external
-        ? _("Disconnect the MIDI clock. Play uses Furnace's internal tempo again.")
+      ImGui::SetTooltip("%s",lead && settings.midiOutDevice.empty()
+        ? _("Select a device in Settings > MIDI > MIDI output. Click to return to internal tempo.")
+        : lead
+        ? _("Leading on the configured MIDI output (16 beats). Click to stop and return to internal tempo.")
+        : external ? _("Stop following and lead JC303 instead. Select a MIDI output in Settings, then press Play.")
         : _("Follow Mixxx's numbered MIDI beats. Joins on the next predicted beat."));
+    }
+    if (ImGui::GetContentRegionAvail().x>ImGui::CalcTextSize(_("Auto Stretch")).x+ImGui::GetFrameHeight()*2) {
+      ImGui::SameLine();
+    }
+    bool stretch=e->getMidiAutoStretch();
+    if (ImGui::Checkbox(_("Auto Stretch"),&stretch)) e->setMidiAutoStretch(stretch);
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("%s",_("Fit one pattern to one MIDI cycle (16 beats in Lead). Disable to use the primary row highlight."));
     }
   };
   switch (settings.controlLayout) {

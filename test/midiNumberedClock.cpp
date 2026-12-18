@@ -8,6 +8,28 @@ int main() {
   constexpr double rate=48000.0;
   constexpr int block=256;
   DivMidiNumberedClock clock;
+  assert(clock.cycleLength()==16);
+  clock.marker(2,8,0);
+  assert(clock.pulse(0,0,0,rate));
+  assert(clock.cycleLength()==8);
+  for (int length: {32,64,128,256}) {
+    for (int cycle: {8,16,32}) {
+      const auto width=clock.rowWidth(length,cycle,4,true);
+      for (int b=1; b<=cycle; ++b) {
+        assert(clock.rowForBeat(b,width,length)==(b-1)*length/cycle);
+      }
+    }
+  }
+  assert(clock.rowWidth(128,16,3,false)==3);
+  assert(clock.rowWidth(128,16,0,false)==4);
+  assert(clock.rowWidth(60,16,4,true)==3.75);
+  // Double speed keeps the incoming BPM, but advances two patterns per cycle.
+  for (int rows: {64,128}) {
+    const double width=2*clock.rowWidth(rows,16,4,true);
+    assert(clock.rowForBeat(1,width,rows)==0);
+    assert(clock.rowForBeat(9,width,rows)==0);
+    assert(clock.rowForBeat(16,width,rows)==rows-rows/8);
+  }
   for (int click=0; click<2; ++click) {
     clock.start();
     clock.marker(1,16,0);
@@ -58,6 +80,9 @@ int main() {
         std::fprintf(stderr,"join frame %.0f, expected %d\n",join.frame,start+24000);
       assert(std::abs(join.frame-(start+24000))<240); // under 5 ms
       assert(std::abs(clock.tickRate(join.frame,rate,1.0)-48.0)<1.0);
+      auto doubled=clock;
+      assert(std::abs(doubled.tickRate(join.frame+1000,rate,0.5)-96.0)<2.0);
+      assert(doubled.bpm()==clock.bpm());
       ++joins;
     }
   }
@@ -75,6 +100,22 @@ int main() {
   }
   const double newRate=clock.tickRate(95000+49*900,rate,1.0);
   assert(newRate>50.0 && newRate<57.0);
+
+  // Live re-anchors at arbitrary pulses must not stop or seek the tracker.
+  for (int click: {7,24,77,188}) {
+    clock.start();
+    clock.marker(1,16,0);
+    assert(clock.pulse(0,0,0,rate));
+    assert(clock.takeJoin(0,block,rate).beat==1);
+    for (int i=1; i<=click+72; ++i) {
+      const int offset=i<click ? i : i-click;
+      if (offset%24==0) clock.marker(offset/24+1,16,i/48.0);
+      assert(!clock.pulse(i/48.0,i*1000,i*1000,rate));
+      assert(!clock.takeJoin(i*1000,(i+1)*1000,rate).beat);
+      assert(!clock.expired(i*1000,rate,block));
+    }
+    assert(std::abs(clock.bpm()-120)<0.001);
+  }
 
   // A fresh anchor can rejoin mid-cycle, still with no MIDI Start.
   clock.reset();
