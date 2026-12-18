@@ -180,6 +180,7 @@ void FurnaceGUI::readConfig(DivConfig& conf, FurnaceGUISettingGroups groups) {
     settings.s3mOPL3=conf.getBool("s3mOPL3",1);
     settings.sampleImportInstDetune=conf.getBool("sampleImportInstDetune",0);
 
+    settings.warnUnsavedChanges=conf.getBool("warnUnsavedChanges",true);
     settings.backupEnable=conf.getBool("backupEnable",1);
     settings.backupInterval=conf.getInt("backupInterval",30);
     settings.backupMaxCopies=conf.getInt("backupMaxCopies",5);
@@ -696,6 +697,7 @@ void FurnaceGUI::writeConfig(DivConfig& conf, FurnaceGUISettingGroups groups) {
     conf.set("s3mOPL3",settings.s3mOPL3);
     conf.set("sampleImportInstDetune",settings.sampleImportInstDetune);
 
+    conf.set("warnUnsavedChanges",settings.warnUnsavedChanges);
     conf.set("backupEnable",settings.backupEnable);
     conf.set("backupInterval",settings.backupInterval);
     conf.set("backupMaxCopies",settings.backupMaxCopies);

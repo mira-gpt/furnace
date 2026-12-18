@@ -3102,7 +3102,7 @@ void DivEngine::nextBuf(float** in, float** out, int inChans, int outChans, unsi
           DivMidiNumberedClock::decode(msg.sysExData.get(),msg.sysExLen,beat,length)) {
         midiNumberedClock.marker(beat,length,midiNumberedTime);
       } else if (msg.type==TA_MIDI_CLOCK) {
-        if (midiNumberedClock.pulse(midiNumberedTime,observedFrame,midiBufferFrame,got.rate)) {
+        if (midiNumberedClock.pulse(midiNumberedTime,observedFrame,midiBufferFrame,got.rate,midiClockPatternOrder>=0)) {
           if (getMidiNumberedSync()==2 && playing && !freelance) stopPlayback(false);
           midiNumberedSync.store(1,std::memory_order_relaxed);
         }
@@ -3246,7 +3246,10 @@ void DivEngine::nextBuf(float** in, float** out, int inChans, int outChans, unsi
         midiNumberedClock.cycleLength(),curSubSong->hilightA,getMidiAutoStretch());
       const int row=DivMidiNumberedClock::rowForBeat(join.beat,rowsPerBeat,
         patternLength*((repeatPattern || getMidiAutoStretch()) ? 1 : curSubSong->ordersLen));
-      if (!repeatPattern) curOrder=row/patternLength;
+      if (midiClockPatternOrder>=0) {
+        curOrder=midiClockPatternOrder<curSubSong->ordersLen ? midiClockPatternOrder : 0;
+        midiClockPatternOrder=-1;
+      } else if (!repeatPattern) curOrder=row/patternLength;
       freelance=false;
       shallStop=false;
       midiClockSampleCarry=0.0;

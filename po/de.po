@@ -12494,6 +12494,10 @@ msgstr ""
 msgid "Backup"
 msgstr ""
 
+#: src/gui/settings/allSettings.cpp:613
+msgid "Warn before losing unsaved song changes"
+msgstr "Warnen, wenn ungespeicherte Änderungen am Song verloren gehen"
+
 #: src/gui/settings.cpp:4371
 msgid "Enable backup system"
 msgstr ""

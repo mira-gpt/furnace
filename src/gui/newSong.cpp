@@ -129,7 +129,7 @@ void findInSubs(std::vector<FurnaceGUISysDef>& where, std::vector<FurnaceGUISysD
 
 void FurnaceGUI::requestRemix() {
   showWarning(
-    modified
+    shouldWarnUnsaved()
       ? _("Start a new remix with the current instruments, samples and setup, but no arrangement? Save the source song's changes first?")
       : _("Start a new unsaved remix? All patterns and orders will be cleared from the remix. The source file will not change."),
     GUI_WARN_REMIX);

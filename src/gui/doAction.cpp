@@ -34,21 +34,21 @@ const unsigned char avRequest[15]={
 void FurnaceGUI::doAction(int what) {
   switch (what) {
     case GUI_ACTION_NEW:
-      if (modified) {
+      if (shouldWarnUnsaved()) {
         showWarning(_("Unsaved changes! Save changes before creating a new song?"),GUI_WARN_NEW);
       } else {
         displayNew=true;
       }
       break;
     case GUI_ACTION_OPEN:
-      if (modified) {
+      if (shouldWarnUnsaved()) {
         showWarning(_("Unsaved changes! Save changes before opening another file?"),GUI_WARN_OPEN);
       } else {
         openFileDialog(GUI_FILE_OPEN);
       }
       break;
     case GUI_ACTION_OPEN_BACKUP:
-      if (modified) {
+      if (shouldWarnUnsaved()) {
         showWarning(_("Unsaved changes! Save changes before opening backup?"),GUI_WARN_OPEN_BACKUP);
       } else {
         openFileDialog(GUI_FILE_OPEN_BACKUP);

@@ -21,6 +21,7 @@
 #include <imgui.h>
 #define _USE_MATH_DEFINES
 #include "gui.h"
+#include "masterVolume.h"
 #include "../ta-log.h"
 #include "imgui_internal.h"
 #include "IconsFontAwesome4.h"
@@ -466,12 +467,15 @@ void FurnaceGUI::drawPattern() {
     const float toolbarGap=ImGui::GetStyle().ItemSpacing.x;
     const float dblWidth=ImGui::CalcTextSize("DblSpeed OFF").x+2.0f*ImGui::GetStyle().FramePadding.x;
     const float phonesWidth=ImGui::GetFrameHeight();
-    const float toolbarWidth=MAX(0.0f,winRect.Max.x-volumePos.x-4.0f*dpiScale-4.0f*toolbarGap-dblWidth-phonesWidth);
+    const float liveWidth=showPatternVolume ? ImGui::CalcTextSize("Live 0%").x+ImGui::CalcTextSize("Live 100%").x+
+      4.0f*ImGui::GetStyle().FramePadding.x+2.0f*toolbarGap : 0.0f;
+    const float toolbarWidth=MAX(0.0f,winRect.Max.x-volumePos.x-4.0f*dpiScale-4.0f*toolbarGap-dblWidth-phonesWidth-liveWidth);
     const float widthScale=MIN(dpiScale,toolbarWidth/399.0f);
     ImGui::SetNextItemWidth(MAX(1.0f,185.0f*widthScale));
     float masterPercent=e->song.masterVol*100.0f;
-    bool masterChanged=ImGui::SliderFloat("##PatternMaster", &masterPercent, 0.0f, 300.0f,
+    bool masterChanged=ImGui::SliderFloat("##PatternMaster", &masterPercent, 0.0f, 500.0f,
                           _("Master %.0f%%"), ImGuiSliderFlags_AlwaysClamp);
+    if (masterVolumeWheel(masterPercent,wheelY,100.0f)) masterChanged=true;
     if (resetVolume() && masterPercent!=100.0f) {
       masterPercent=100.0f;
       masterChanged=true;
@@ -481,7 +485,18 @@ void FurnaceGUI::drawPattern() {
       MARK_MODIFIED;
     }
     if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip("%s",_("Song master volume (shared with Mixer). Right-click to reset to 100%."));
+      ImGui::SetTooltip("%s",_("Song master volume (shared with Mixer). Scroll in 2% steps. Right-click to reset to 100%."));
+    }
+    if (showPatternVolume) {
+      for (int level: {0,100}) {
+        ImGui::SameLine();
+        if (ImGui::Button(level==0 ? "Live 0%" : "Live 100%")) {
+          for (int ch=0; ch<chans; ++ch) {
+            if (e->supportsPatternVolume(ch)) e->setLiveChannelVolume(ch,level);
+          }
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip(_("Set all live channel volumes to %d%%, including hidden channels."),level);
+      }
     }
     const bool externalTempo=e->getMidiNumberedSync()!=0 || e->getMidiClockFollow();
     const bool playing=e->isPlaying();
@@ -1338,10 +1353,10 @@ void FurnaceGUI::drawPattern() {
           if (ImGui::SliderInt("##LiveChannelVolume",&percent,0,100,"%d%%",ImGuiSliderFlags_AlwaysClamp)) {
             e->setLiveChannelVolume(i,percent);
           }
-          if (resetVolume()) e->setLiveChannelVolume(i,100);
+          if (resetVolume()) e->setLiveChannelVolume(i,percent==100 ? 0 : 100);
           ImGui::EndDisabled();
           if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("%s",_("Live channel volume. Stays across patterns and is not saved with the song. Right-click to reset to 100%."));
+            ImGui::SetTooltip("%s",_("Live channel volume. Stays across patterns and is not saved with the song. Right-click at 100% to mute, otherwise to set 100%."));
           }
           ImGui::PopStyleVar();
           ImGui::PopID();

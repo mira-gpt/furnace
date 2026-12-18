@@ -2004,11 +2004,20 @@ unsigned int DivEngine::convertPanLinearToSplit(int val, unsigned char bits, int
   return (panL<<bits)|panR;
 }
 
+void DivEngine::armNumberedPlay(int order) {
+  if (playing && !freelance) stopPlayback(false);
+  midiClockPatternOrder=order>=0 && order<curSubSong->ordersLen ? order : 0;
+  midiNumberedClock.reset();
+  midiInputBPM.store(0.0f,std::memory_order_relaxed);
+  midiNumberedSync.store(1,std::memory_order_relaxed);
+}
+
 bool DivEngine::play() {
   BUSY_BEGIN_SOFT;
   if (getMidiNumberedSync()) {
+    armNumberedPlay(curOrder);
     BUSY_END;
-    return true; // armed by Sync; do not start a parallel free-running transport
+    return true;
   }
   curOrder=prevOrder;
   sPreview.sample=-1;
@@ -2109,11 +2118,7 @@ bool DivEngine::play() {
 bool DivEngine::playToRow(int row, int order) {
   BUSY_BEGIN_SOFT;
   if (getMidiNumberedSync()) {
-    // Keep the receiver armed, but take a fresh phase anchor on the next beat.
-    midiNumberedClock.reset();
-    midiInputBPM.store(0.0f,std::memory_order_relaxed);
-    midiNumberedSync.store(1,std::memory_order_relaxed);
-    if (playing && !freelance) stopPlayback(false);
+    armNumberedPlay(order>=0 ? order : curOrder);
     BUSY_END;
     return true;
   }

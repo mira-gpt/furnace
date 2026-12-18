@@ -502,7 +502,7 @@ void FurnaceGUI::drawMobileControls() {
         if (ImGui::Button(_("New"))) {
           mobileMenuOpen=false;
           //doAction(GUI_ACTION_NEW);
-          if (modified) {
+          if (shouldWarnUnsaved()) {
             showWarning(_("Unsaved changes! Save changes before creating a new song?"),GUI_WARN_NEW);
           } else {
             displayNew=true;
@@ -1132,7 +1132,7 @@ void FurnaceGUI::drawEditControls() {
         }
         if (ImGui::IsItemHovered()) {
           ImGui::SetTooltip("%s",e->getMidiNumberedSync()
-            ? _("Rejoin the numbered MIDI clock on the next predicted beat")
+            ? _("Wait for MIDI beat 1 and start this pattern at row 0")
             : e->getMidiClockFollow() ? _("Play from the beginning of this pattern on the next MIDI downbeat")
                                 : _("Play from the beginning of this pattern"));
         }

@@ -57,7 +57,7 @@ class DogSocket {
       if (client<0) return false;
       accepted=SDL_GetTicks();
     }
-    char buf[64];
+    char buf[160]; // melodybank: up to 128 channel selection bits
     pollfd peer{client,POLLIN,0};
     if (poll(&peer,1,0)>0 && (peer.revents&(POLLHUP|POLLERR))) {
       close(client);

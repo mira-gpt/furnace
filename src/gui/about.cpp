@@ -323,7 +323,7 @@ void FurnaceGUI::drawAbout() {
 
     if (ImGui::IsKeyPressed(ImGuiKey_Space)) {
       aboutOpen=false;
-      if (modified) {
+      if (shouldWarnUnsaved()) {
         showWarning(_("Unsaved changes! Save changes before playing?"),GUI_WARN_CV);
       } else {
         cvOpen=true;

@@ -609,6 +609,10 @@ void FurnaceGUI::initSettings() {
     }),
 #endif
     SUBCATEGORY(_N("File"),{
+      SETTING_CHECKBOX(
+        _N("Warn before losing unsaved song changes"),
+        warnUnsavedChanges
+      ),
 #ifndef FLATPAK_WORKAROUNDS
       SETTING_CHECKBOX(
         _N("Use system file picker"),

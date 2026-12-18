@@ -1365,6 +1365,9 @@ void FurnaceGUI::play(int row) {
     wasFollowing=false;
   }
   if (followPattern) makeCursorUndo();
+  // setOrder() restarts a running song immediately. Queue the selected
+  // order with Play instead when browsing independently of MIDI playback.
+  if (!followPattern && e->getMidiNumberedSync()) row=0;
   if (row>=0) {
     if (!e->playToRow(row,followPattern ? -1 : curOrder)) {
       showError(_("the song is over!"));
@@ -3181,7 +3184,7 @@ int FurnaceGUI::load(String path, bool remix) {
 }
 
 void FurnaceGUI::openSongFile(String path, bool remix) {
-  if (modified) {
+  if (shouldWarnUnsaved()) {
     nextFile=path;
     showWarning(remix ? _("Unsaved changes! Save changes before creating a remix of the selected song?")
                       : _("Unsaved changes! Save changes before opening file?"),
@@ -3426,7 +3429,7 @@ void FurnaceGUI::showWarning(String what, FurnaceGUIWarnings type) {
       };
       break;
     case GUI_WARN_REMIX:
-      if (modified) {
+      if (shouldWarnUnsaved()) {
         warnChoices={
           {_N("Save source and remix"),kYes,[this]{
             if (curFileName.empty() || curFileName.find(backupPath)==0 || e->song.version>=0xff00) {
@@ -4890,6 +4893,30 @@ bool FurnaceGUI::loop() {
     input>>cmd;
     const int channels=e->getTotalChannelCount();
     const bool external=e->getMidiNumberedSync()!=0 || e->getMidiClockFollow();
+    if (cmd=="melodybank") {
+      // One editor snapshot, including the second half of an eight-bar loop.
+      std::string mask;
+      if (!(input>>a>>mask) || input>>extra || a<1 || a>8 ||
+          mask.size()>128 || (int)mask.size()>channels || mask.find('1')==std::string::npos ||
+          mask.find_first_not_of("01")!=std::string::npos) return "error channels";
+      const auto* sub=e->curSubSong;
+      if (curOrder<0 || curOrder>=sub->ordersLen) return "error cursor";
+      const MelodyGrid grid(sub->patLen,e->getMidiCycleLength(),sub->hilightA,
+        e->getMidiAutoStretch(),e->getDoubleSpeed(),e->getMidiLead());
+      std::vector<int> notes(a*16,-1);
+      for (size_t ch=0; ch<mask.size(); ++ch) {
+        if (mask[ch]!='1') continue;
+        const DivPattern* pat=e->curPat[ch].getPattern(e->curOrders->ord[ch][curOrder],false);
+        for (int step=0; step<a*16; ++step) {
+          if (notes[step]<0) notes[step]=grid.noteForStep(step,[pat](int row) {
+            return pat->newData[row][DIV_PAT_NOTE];
+          });
+        }
+      }
+      std::string result="ok";
+      for (int note: notes) result+=fmt::sprintf(" %d",note);
+      return result;
+    }
     if (cmd=="melody" || cmd=="melody64" || cmd=="melody64next") {
       const bool full=cmd!="melody";
       const int stepOffset=cmd=="melody64next" ? 64 : 0;
@@ -4947,7 +4974,7 @@ bool FurnaceGUI::loop() {
       return fmt::sprintf("ok channel=%d order=%d pattern=%02X",a,curOrder,b);
     }
     if (cmd=="vol" || cmd=="play" || cmd=="sync") {
-      if (!(input>>a) || input>>extra || a<0 || a>(cmd=="vol" ? 300 : cmd=="sync" ? 2 : 1)) return "error value";
+      if (!(input>>a) || input>>extra || a<0 || a>(cmd=="vol" ? 500 : cmd=="sync" ? 2 : 1)) return "error value";
       if (cmd=="vol") {
         e->lockEngine([this,a]() { e->song.masterVol=a/100.0f; });
         MARK_MODIFIED;
@@ -5207,7 +5234,7 @@ bool FurnaceGUI::loop() {
               nextWindow=GUI_WINDOW_SAMPLE_LIST;
               e->notifyPitchTable();
               MARK_MODIFIED;
-            } else if (modified) {
+            } else if (shouldWarnUnsaved()) {
               nextFile=ev.drop.file;
               showWarning(_("Unsaved changes! Save changes before opening file?"),GUI_WARN_OPEN_DROP);
             } else {
@@ -5687,7 +5714,7 @@ bool FurnaceGUI::loop() {
           ImGui::EndMenu();
         }
         if (ImGui::MenuItem(_("open..."),BIND_FOR(GUI_ACTION_OPEN))) {
-          if (modified) {
+          if (shouldWarnUnsaved()) {
             showWarning(_("Unsaved changes! Save changes before opening another file?"),GUI_WARN_OPEN);
           } else {
             openFileDialog(GUI_FILE_OPEN);
@@ -5698,7 +5725,7 @@ bool FurnaceGUI::loop() {
           for (int i=0; i<(int)recentFile.size(); i++) {
             String item=recentFile[i];
             if (ImGui::MenuItem(item.c_str())) {
-              if (modified) {
+              if (shouldWarnUnsaved()) {
                 nextFile=item;
                 showWarning(_("Unsaved changes! Save changes before opening file?"),GUI_WARN_OPEN_DROP);
               } else {
@@ -9993,7 +10020,7 @@ bool FurnaceGUI::finish(bool saveConfig) {
 }
 
 bool FurnaceGUI::requestQuit() {
-  if (modified && !cvOpen) {
+  if (shouldWarnUnsaved() && !cvOpen) {
     // only modify
     if (!newFilePicker->isOpened() || !newFilePicker->isSave()) {
       showWarning(_("Unsaved changes! Save changes before quitting?"),GUI_WARN_QUIT);

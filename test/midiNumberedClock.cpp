@@ -39,6 +39,28 @@ int main() {
     assert(!clock.takeJoin(block,2*block,rate).beat);
   }
   clock.reset();
+  // Manual Play mid-cycle: don't predict a join, even if beat 1 is missing.
+  constexpr int downbeat=15*24;
+  bool armed=true;
+  for (int i=0; i<=downbeat+16*24; ++i) {
+    const double frame=i*1000.0;
+    if (i%24==0) clock.marker((1+i/24)%16+1,16,frame/rate);
+    clock.pulse(frame/rate,frame,frame,rate,armed);
+    const auto join=clock.takeJoin(frame,frame+block,rate);
+    if (i==downbeat) {
+      assert(join.beat==1 && join.frame==frame);
+      assert(std::abs(clock.tickRate(frame,rate,1.0)-48.0)<0.001);
+      armed=false;
+    } else assert(!join.beat);
+  }
+  clock.reset();
+  clock.marker(16,16,0);
+  for (int i=0; i<=24; ++i) {
+    const double frame=i*1000.0;
+    clock.pulse(frame/rate,frame,frame,rate,true);
+    assert(!clock.takeJoin(frame,frame+block,rate).beat);
+  }
+  clock.reset();
   int beat=0, length=0;
   const unsigned char marker[]={0xf0,0x7d,0x4d,0x31,5,16,0xf7};
   assert(DivMidiNumberedClock::decode(marker,sizeof(marker),beat,length));

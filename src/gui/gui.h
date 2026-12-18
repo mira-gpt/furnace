@@ -2068,6 +2068,7 @@ class FurnaceGUI {
     bool inputRepeat;
     bool glSetBS;
     bool glDoubleBuffer;
+    bool warnUnsavedChanges;
     bool backupEnable;
     bool autoFillSave;
     bool backgroundPlay;
@@ -2321,6 +2322,7 @@ class FurnaceGUI {
       inputRepeat(true),
       glSetBS(false),
       glDoubleBuffer(true),
+      warnUnsavedChanges(true),
       backupEnable(true),
       autoFillSave(false),
       backgroundPlay(false),
@@ -3529,6 +3531,7 @@ class FurnaceGUI {
   void doUndoInstrument();
   void doRedoInstrument();
 
+  bool shouldWarnUnsaved() const { return modified && settings.warnUnsavedChanges; }
   void play(int row=-1);
   void setOrder(unsigned char order, bool forced=false);
   void stop();

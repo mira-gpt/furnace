@@ -51,7 +51,7 @@ public:
   }
 
   // Returns true for an initial marker or a discontinuity that needs a rejoin.
-  bool pulse(double time, double frame, double seenFrame, double rate) {
+  bool pulse(double time, double frame, double seenFrame, double rate, bool waitForOne=false) {
     constexpr double minPeriod=60.0/(400.0*pulsesPerBeat);
     constexpr double maxPeriod=60.0/(20.0*pulsesPerBeat);
     if (lastTime<0.0) {
@@ -97,7 +97,8 @@ public:
     // A real Start or clock loss resets markerPulse before the next join.
     const bool locked=markerPulse>=0 && nextBeatPulse<0 && cycle==pendingCycle;
     const bool rejoin=!matches && !locked;
-    if (transportStart && pendingBeat==1) {
+    if (waitForOne && pendingBeat!=1) return false;
+    if ((waitForOne || transportStart) && pendingBeat==1) {
       nextBeatPulse=0;
       nextBeat=1;
       cycle=pendingCycle;
@@ -121,7 +122,7 @@ public:
   Join takeJoin(double begin, double end, double rate) {
     if (nextBeatPulse==0) {
       nextBeatPulse=-1;
-      trackerPulse=0.0;
+      trackerPulse=static_cast<double>(markerPulse);
       return {1,begin};
     }
     if (nextBeatPulse<0 || pulseSeconds<=0.0 || pulseIndex<6) return {};

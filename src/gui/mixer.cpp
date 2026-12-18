@@ -18,6 +18,7 @@
  */
 
 #include "gui.h"
+#include "masterVolume.h"
 #include "intConst.h"
 #include <fmt/printf.h>
 #include <imgui.h>
@@ -230,6 +231,13 @@ void FurnaceGUI::drawMixer() {
       if (ImGui::BeginTabItem(_("Mixer"))) {
         const float itemWidth=60*dpiScale;
         float maxY=ImGui::GetContentRegionAvail().y;
+        float master=e->song.masterVol;
+        auto updateMaster=[&](bool changed) {
+          if (masterVolumeWheel(master,wheelY,1.0f) || changed) {
+            e->lockEngine([this,master]() { e->song.masterVol=CLAMP(master,0.0f,5.0f); });
+            MARK_MODIFIED;
+          }
+        };
         if (settings.mixerLayout) {
           ImGui::TextUnformatted(_("Master Volume"));
           if (settings.mixerStyle==2) {
@@ -242,11 +250,8 @@ void FurnaceGUI::drawMixer() {
             ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding,0);
           }
           ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
-          if (ImGui::SliderFloat("##mixerMaster",&e->song.masterVol,0,3,"%.2fx")) {
-            if (e->song.masterVol<0) e->song.masterVol=0;
-            if (e->song.masterVol>3) e->song.masterVol=3;
-            MARK_MODIFIED;
-          } rightClickable
+          updateMaster(ImGui::SliderFloat("##mixerMaster",&master,0,5,"%.2fx"));
+          rightClickable
           if (settings.mixerStyle==2) {
             ImGui::PopStyleColor(3);
             ImGui::PopStyleVar();
@@ -267,11 +272,8 @@ void FurnaceGUI::drawMixer() {
             ImGui::PushStyleColor(ImGuiCol_FrameBgHovered,127<<IM_COL32_A_SHIFT);
             ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding,0);
           }
-          if (ImGui::VSliderFloat("##mixerMaster",ImVec2(40*dpiScale,maxY),&e->song.masterVol,0,3,"%.2fx")) {
-            if (e->song.masterVol<0) e->song.masterVol=0;
-            if (e->song.masterVol>3) e->song.masterVol=3;
-            MARK_MODIFIED;
-          } rightClickable
+          updateMaster(ImGui::VSliderFloat("##mixerMaster",ImVec2(40*dpiScale,maxY),&master,0,5,"%.2fx"));
+          rightClickable
           ImGui::SameLine();
           if (settings.mixerStyle==2) {
             ImGui::PopStyleColor(3);

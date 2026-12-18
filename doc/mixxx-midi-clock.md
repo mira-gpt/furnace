@@ -41,6 +41,11 @@ the clock in **MIDI** or **AUTO** mode. In Furnace's **Play Controls**, click
 Mixxx beat markers for position and filters MIDI pulse timing on the audio
 sample clock. A short gap is tolerated; losing sync arms the next join.
 
+Pressing **Play** in numbered Follow mode stops current playback and returns
+to **Waiting**. Unlike enabling Sync, manual Play waits for an actual beat 1
+marker and clock pulse, then starts the selected order at row 0. Later beat
+1 markers do not restart playback.
+
 With Auto Stretch off and four rows per beat, Mixxx beat 6 corresponds to row 20 (zero-based).
 With **Repeat pattern** on, the row is relative to the selected pattern;
 otherwise it is relative to the start of the arrangement. While locked,

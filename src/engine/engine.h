@@ -1072,6 +1072,7 @@ class DivEngine {
    */
   void playSub(bool preserveDrift, int goalRow=0);
   void stopPlayback(bool sendTransport);
+  void armNumberedPlay(int order);
   /**
    * runs MIDI beat clock.
    * @param totalCycles how many output samples to run for.
