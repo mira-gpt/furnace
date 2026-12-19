@@ -1397,6 +1397,7 @@ void FurnaceGUI::setOrder(unsigned char order, bool forced) {
 void FurnaceGUI::stop() {
   bool wasPlaying=e->isPlaying();
   e->stop();
+  playCounted=false;
   recordedKeys.clear();
   curNibble=0;
   orderNibble=false;
@@ -3142,6 +3143,7 @@ int FurnaceGUI::load(String path, bool remix) {
   backupLock.lock();
   curFileName=path;
   backupLock.unlock();
+  playCounted=false;
   recordedKeys.clear();
   liveActiveChannel.store(-1,std::memory_order_relaxed);
   clearLiveInstruments();
@@ -5021,6 +5023,12 @@ bool FurnaceGUI::loop() {
 #endif
     SDL_Event ev;
     SelectionPoint prevCursor=cursor;
+    if (!e->isPlaying() || e->isStepping() || e->isExporting()) {
+      playCounted=false;
+    } else if (!playCounted && e->getMidiNumberedSync()!=1) {
+      playCounted=true;
+      if (!curFileName.empty()) ++modLibraryPlays[curFileName];
+    }
     if (e->isPlaying()) {
       WAKE_UP;
     } else {
@@ -9607,6 +9615,13 @@ void FurnaceGUI::syncState() {
   modLibraryFavorites=std::set<String>(favorites.begin(),favorites.end());
   const auto protectedSongs=e->getConfObject().getStringList("modLibraryProtected",{});
   modLibraryProtected=std::set<String>(protectedSongs.begin(),protectedSongs.end());
+  for (const String& entry: e->getConfObject().getStringList("modLibraryPlays",{})) {
+    char* end=nullptr;
+    unsigned long count=strtoul(entry.c_str(),&end,10);
+    if (count>0 && count<UINT32_MAX && *end==' ' && end[1]) {
+      modLibraryPlays[end+1]=count;
+    }
+  }
   workingDirAudioExport=e->getConfString("lastDirAudioExport",workingDir);
   workingDirVGMExport=e->getConfString("lastDirVGMExport",workingDir);
   workingDirS98Export=e->getConfString("lastDirS98Export",workingDir);
@@ -9810,6 +9825,11 @@ void FurnaceGUI::commitState(DivConfig& conf) {
   conf.set("modLibraryDir",modLibraryDir);
   conf.set("modLibraryFavorites",std::vector<String>(modLibraryFavorites.begin(),modLibraryFavorites.end()));
   conf.set("modLibraryProtected",std::vector<String>(modLibraryProtected.begin(),modLibraryProtected.end()));
+  std::vector<String> plays;
+  for (const auto& track: modLibraryPlays) {
+    plays.push_back(std::to_string(track.second)+" "+track.first);
+  }
+  conf.set("modLibraryPlays",plays);
   conf.set("lastDirTest",workingDirTest);
 
   // commit last open windows

@@ -1648,6 +1648,10 @@ void FurnaceGUI::drawModLibrary() {
           if (favorite) ImGui::PopStyleColor();
           if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s",favorite ? "Aus Favoriten entfernen" : "Als Favorit markieren");
           ImGui::SameLine();
+          auto plays=modLibraryPlays.find(path);
+          ImGui::TextDisabled("%3ux",plays==modLibraryPlays.end() ? 0u : plays->second);
+          if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s",_("Times played"));
+          ImGui::SameLine();
           const bool marked=modLibraryProtected.count(path)!=0;
           if (marked) ImGui::TextColored(ImVec4(1.0f,0.5f,0.2f,1.0f),"§§§ %s",songPath.c_str());
           else ImGui::TextUnformatted(songPath.c_str());

@@ -1823,6 +1823,8 @@ class FurnaceGUI {
   std::vector<int> modLibraryMatches;
   std::set<String> modLibraryFavorites;
   std::set<String> modLibraryProtected;
+  std::map<String,unsigned> modLibraryPlays;
+  bool playCounted=false;
   bool modLibraryFavoritesOnly=false;
   bool modLibraryFavoritesChanged=false;
   bool modLibraryScanned=false;
