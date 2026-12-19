@@ -12,18 +12,24 @@ class DivMidiClockFollower {
   double pulseSeconds=0.0, trackerPulse=0.0, phaseCorrection=0.0;
   unsigned long long pulses=0;
   bool armed=false, running=false;
-  int idlePhase=-1;
+  bool markedOne=false;
+  int displayCycle=0, displayPulse=-1;
 
 public:
   bool active() const { return running; }
+  unsigned beatSnapshot() const {
+    if (displayCycle && displayPulse>=0) return (displayCycle<<8)|(1+displayPulse/24);
+    return running ? (4u<<8)|(1u+(pulses/24)%4) : 0;
+  }
   double bpm() const { return running && pulseSeconds>0.0 ? 60.0/(24.0*pulseSeconds) : 0.0; }
-  // Mixxx's manual downbeat and global grid use four beats per bar.
-  bool atDownbeat() const { return running && pulses%96==0; }
+  bool atDownbeat() const { return running && (displayCycle ? markedOne : pulses%96==0); }
 
   // Mixxx may already be running when the input opens. Track its M1
   // markers while idle without starting playback until the user asks.
-  void marker(int beat) {
-    if (!armed && !running) idlePhase=((beat-1)%4)*24;
+  void marker(int beat, int length) {
+    // M1 precedes the first clock pulse of the numbered beat.
+    displayCycle=length;
+    displayPulse=(beat-1)*24-1;
   }
 
   void reanchorTracker() {
@@ -36,7 +42,8 @@ public:
   }
 
   void start(double frame, double rate) {
-    idlePhase=-1;
+    displayCycle=0;
+    markedOne=false;
     if (late(frame,rate)) pulseSeconds=0.0;
     armed=true;
     running=false;
@@ -48,16 +55,15 @@ public:
   }
 
   bool pulse(double frame, bool localPlay=false) {
+    markedOne=displayCycle && displayPulse==-1;
+    if (displayCycle) displayPulse=(displayPulse+1)%(displayCycle*24);
+    if (!running && displayCycle && !markedOne) {
+      lastPulseFrame=frame;
+      return false;
+    }
     if (!armed && !running) {
-      if (idlePhase>=0 && (!localPlay || idlePhase!=0)) {
-        lastPulseFrame=frame;
-        idlePhase=(idlePhase+1)%96;
-        return false;
-      }
       if (!localPlay) return false;
-      // Plain clock without markers: this pulse is our local origin.
       armed=true;
-      idlePhase=-1;
       pulses=0;
       pulseSeconds=0.0;
       lastPulseTime=-1.0;
@@ -80,7 +86,8 @@ public:
   }
 
   bool stop() {
-    idlePhase=-1;
+    displayCycle=0;
+    markedOne=false;
     lastPulseFrame=-1.0;
     pulseSeconds=0.0;
     const bool wasRunning=running;

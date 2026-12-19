@@ -18,6 +18,8 @@
  */
 
 #include "gui.h"
+#include "songFormats.h"
+#include "mirawDir.h"
 #include "IconsFontAwesome4.h"
 #include "misc/cpp/imgui_stdlib.h"
 #include "plot_nolerp.h"
@@ -1354,14 +1356,6 @@ void FurnaceGUI::drawSampleList(bool asChild) {
 }
 
 namespace {
-bool isAmigaMod(String name) {
-  for (char& ch: name) {
-    if (ch>='A' && ch<='Z') ch+='a'-'A';
-  }
-  return name.size()>4 &&
-    (name.compare(0,4,"mod.")==0 || name.compare(name.size()-4,4,".mod")==0);
-}
-
 bool isFurnaceInstrument(String name) {
   for (char& ch: name) {
     if (ch>='A' && ch<='Z') ch+='a'-'A';
@@ -1496,6 +1490,100 @@ const char* moveLibraryInstrument(const String& dir, const String& entry, const 
 }
 }
 
+#ifdef HAVE_SNDFILE
+static bool jingleFormat(String name) {
+  const auto dot=name.rfind('.');
+  if (dot==String::npos) return false;
+  static const std::set<String> formats=[] {
+    std::set<String> extensions={"aif","aiff","wave","ogg","opus","mp3","mp2"};
+    int count=0;
+    sf_command(nullptr,SFC_GET_FORMAT_MAJOR_COUNT,&count,sizeof(count));
+    for (int i=0;i<count;++i) {
+      SF_FORMAT_INFO format{};
+      format.format=i;
+      if (!sf_command(nullptr,SFC_GET_FORMAT_MAJOR,&format,sizeof(format)) && format.extension)
+        extensions.insert(format.extension);
+    }
+    extensions.erase("raw");
+    return extensions;
+  }();
+  name.erase(0,dot+1);
+  for (char& ch:name) if (ch>='A' && ch<='Z') ch+='a'-'A';
+  return formats.count(name)!=0;
+}
+
+void FurnaceGUI::drawJingles() {
+  static String folder,loaded,error;
+  static std::vector<String> files;
+  static bool held=false,visible=false;
+  const String root=mirawFolder(settings.mirawDir);
+  const String dir=root+"jingles";
+  bool changed=folder!=dir;
+  if (changed) {
+    folder=dir;
+    if (!root.empty() && !dirExists(root.c_str())) makeDir(root.c_str());
+    if (!root.empty() && !dirExists(dir.c_str())) makeDir(dir.c_str());
+  }
+  ImGuiWindow* neighbor=ImGui::FindWindowByName("Bibliothek");
+  if (!neighbor || !neighbor->DockId) neighbor=ImGui::FindWindowByName("Samples");
+  if (neighbor && neighbor->DockId) ImGui::SetNextWindowDockID(neighbor->DockId,ImGuiCond_FirstUseEver);
+  bool pressed=false;
+  const bool show=ImGui::Begin("Jingles",nullptr,globalWinFlags);
+  if (show) {
+    if (ImGui::Button("Aktualisieren##Jingles") || changed || !visible) {
+      files.clear();
+      loaded.clear();
+      error.clear();
+      if (root.empty() || ((!dirExists(dir.c_str()) && !makeDir(dir.c_str())) ||
+          !listLibraryFiles(dir,files,jingleFormat))) error="Ordner nicht verfügbar: "+dir;
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s",dir.c_str());
+    ImGui::SameLine();
+    ImGui::TextDisabled("Zum Spielen gedrückt halten");
+    if (!error.empty()) ImGui::TextWrapped("%s",error.c_str());
+    else if (files.empty()) ImGui::TextWrapped("Samples hier ablegen: %s",dir.c_str());
+    if (ImGui::BeginChild("##JingleFiles")) {
+      ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign,ImVec2(0,0.5f));
+      for (const String& file:files) {
+        ImGui::PushID(file.c_str());
+        ImGui::Button((ICON_FA_PLAY "  "+file).c_str(),ImVec2(-FLT_MIN,0));
+        if (!ImGui::GetIO().AppFocusLost && ImGui::IsItemActive() &&
+            ImGui::IsMouseDown(ImGuiMouseButton_Left) &&
+            (held || ImGui::IsItemClicked(ImGuiMouseButton_Left))) {
+          pressed=true;
+          if (!held) {
+            const String path=dir+DIR_SEPARATOR_STR+file;
+            std::unique_ptr<DivFilePlayer> player;
+            if (loaded!=path || !e->jinglePlayer) {
+              player=std::make_unique<DivFilePlayer>();
+              if (!player->loadFile(path.c_str())) error="Jingle nicht lesbar: "+file;
+            }
+            if (!player || player->isLoaded()) {
+              error.clear();
+              e->synchronized([&] {
+                if (player) e->jinglePlayer.swap(player);
+                e->jinglePlayer->setPos(0);
+                e->jinglePlayer->play();
+              });
+              loaded=path;
+            }
+          }
+        }
+        ImGui::PopID();
+      }
+      ImGui::PopStyleVar();
+    }
+    ImGui::EndChild();
+  }
+  ImGui::End();
+  if (held && !pressed) e->synchronized([&] {
+    if (e->jinglePlayer) e->jinglePlayer->stop();
+  });
+  held=pressed;
+  visible=show;
+}
+#endif
+
 void FurnaceGUI::drawModLibrary() {
   if (settings.unifiedDataView) return;
   if (ImGuiWindow* samples=ImGui::FindWindowByName("Samples")) {
@@ -1513,7 +1601,7 @@ void FurnaceGUI::drawModLibrary() {
       modLibraryScanned=true;
       modLibraryScannedDir=modLibraryDir;
       modLibraryFiles.clear();
-      modLibraryError=listLibraryFiles(modLibraryScannedDir,modLibraryFiles,isAmigaMod) ? "" :
+      modLibraryError=listLibraryFiles(modLibraryScannedDir,modLibraryFiles,FurnaceSongFormats::accepts) ? "" :
         "Ordner fehlt oder konnte nicht vollständig gelesen werden.";
     }
     String prefix=modLibraryScannedDir;
@@ -1539,7 +1627,7 @@ void FurnaceGUI::drawModLibrary() {
       }
     }
     if (!modLibraryError.empty()) ImGui::TextWrapped("%s",modLibraryError.c_str());
-    else if (modLibraryFiles.empty()) ImGui::TextUnformatted("Keine MOD-Dateien gefunden.");
+    else if (modLibraryFiles.empty()) ImGui::TextUnformatted("Keine kompatiblen Songs gefunden.");
     if (filtered) ImGui::Text("Treffer: %d / %d",(int)modLibraryMatches.size(),(int)modLibraryFiles.size());
     ImGui::Separator();
     if (changed || rescan) ImGui::SetNextWindowScroll(ImVec2(0,0));
@@ -1560,7 +1648,9 @@ void FurnaceGUI::drawModLibrary() {
           if (favorite) ImGui::PopStyleColor();
           if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s",favorite ? "Aus Favoriten entfernen" : "Als Favorit markieren");
           ImGui::SameLine();
-          ImGui::TextUnformatted(songPath.c_str());
+          const bool marked=modLibraryProtected.count(path)!=0;
+          if (marked) ImGui::TextColored(ImVec4(1.0f,0.5f,0.2f,1.0f),"§§§ %s",songPath.c_str());
+          else ImGui::TextUnformatted(songPath.c_str());
           if (ImGui::BeginPopupContextItem("LibrarySongMenu")) {
             if (ImGui::MenuItem(_("Load"))) {
               openSongFile(path);
@@ -1569,6 +1659,10 @@ void FurnaceGUI::drawModLibrary() {
               openSongFile(path,true);
             }
             if (ImGui::MenuItem("Favorit",nullptr,favorite)) toggle=true;
+            if (ImGui::MenuItem("§§§ Geschützt",nullptr,marked)) {
+              if (marked) modLibraryProtected.erase(path);
+              else modLibraryProtected.insert(path);
+            }
             ImGui::EndPopup();
           }
           if (toggle) {
@@ -1739,7 +1833,7 @@ void FurnaceGUI::drawMyInstruments() {
       ImGui::TextWrapped("%s",_("Right-click an instrument or sample and choose Add to My Instruments."));
     }
     ImGui::Separator();
-    bool openRename=false;
+    bool openRename=false, openDelete=false;
     if (ImGui::BeginChild("##MyInstrumentFiles",ImVec2(0,0),0,ImGuiWindowFlags_HorizontalScrollbar)) {
       std::vector<int> visible;
       if (!myInstrumentFilter.empty()) {
@@ -1763,7 +1857,7 @@ void FurnaceGUI::drawMyInstruments() {
           if (ImGui::BeginPopupContextItem("MyInstrumentMenu")) {
             if (ImGui::MenuItem(_("Load into song"))) loadMyInstrument(dir+DIR_SEPARATOR_STR+entry);
             if (ImGui::MenuItem(_("Rename..."))) {
-              renameInstrumentEntry=entry;
+              libraryInstrumentEntry=entry;
               newInstrumentName=instrumentFilename(display);
               openRename=true;
             }
@@ -1781,6 +1875,11 @@ void FurnaceGUI::drawMyInstruments() {
               }
               ImGui::EndMenu();
             }
+            ImGui::Separator();
+            if (ImGui::MenuItem(_("Delete..."))) {
+              libraryInstrumentEntry=entry;
+              openDelete=true;
+            }
             ImGui::EndPopup();
           }
           ImGui::PopID();
@@ -1788,6 +1887,25 @@ void FurnaceGUI::drawMyInstruments() {
       }
     }
     ImGui::EndChild();
+    if (openDelete) ImGui::OpenPopup("Delete library instrument");
+    if (ImGui::BeginPopupModal("Delete library instrument",NULL,ImGuiWindowFlags_AlwaysAutoResize|ImGuiWindowFlags_NoSavedSettings)) {
+      ImGui::TextUnformatted(_("Permanently delete this file from My Instruments?"));
+      ImGui::TextUnformatted(libraryInstrumentEntry.c_str());
+      ImGui::TextUnformatted(_("Instruments already loaded into songs are not affected."));
+      if (ImGui::Button(_("Cancel")) || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+      ImGui::SetItemDefaultFocus();
+      ImGui::SameLine();
+      if (ImGui::Button(_("Delete"))) {
+        ImGui::CloseCurrentPopup();
+        if (!isFurnaceInstrument(libraryInstrumentEntry) ||
+            !checkLibraryEntry(dir,libraryInstrumentEntry,false) ||
+            !deleteFile((dir+DIR_SEPARATOR_STR+libraryInstrumentEntry).c_str())) {
+          showError(_("Could not delete the instrument file. Check the filename and permissions."));
+        }
+        myInstrumentsScanned=false;
+      }
+      ImGui::EndPopup();
+    }
     if (openRename) ImGui::OpenPopup("Rename library instrument");
     if (ImGui::BeginPopupModal("Rename library instrument",NULL,ImGuiWindowFlags_AlwaysAutoResize|ImGuiWindowFlags_NoSavedSettings)) {
       if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
@@ -1800,8 +1918,8 @@ void FurnaceGUI::drawMyInstruments() {
         if (!validLibraryName(base)) {
           showError(_("Enter one file name without path separators or reserved characters."));
         } else {
-          if (const char* error=moveLibraryInstrument(dir,renameInstrumentEntry,
-              instrumentFolder(renameInstrumentEntry),base+".fui")) showError(error);
+          if (const char* error=moveLibraryInstrument(dir,libraryInstrumentEntry,
+              instrumentFolder(libraryInstrumentEntry),base+".fui")) showError(error);
           myInstrumentsScanned=false;
         }
       }

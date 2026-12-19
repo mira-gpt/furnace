@@ -428,6 +428,8 @@ bool DivFilePlayer::closeFile() {
   numBlocks=0;
   delete[] blocks;
   blocks=NULL;
+  delete[] priorityBlock;
+  priorityBlock=NULL;
 
   delete[] discardBuf;
   discardBuf=NULL;

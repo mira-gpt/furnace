@@ -205,6 +205,7 @@ void FurnaceGUI::readConfig(DivConfig& conf, FurnaceGUISettingGroups groups) {
     }
     settings.audioDevice=conf.getString("audioDevice","");
     settings.headphoneDevice=conf.getString("headphoneDevice","");
+    settings.mirawDir=conf.getString("mirawDir","~");
     settings.sdlAudioDriver=conf.getString("sdlAudioDriver","");
     settings.audioQuality=conf.getInt("audioQuality",0);
     settings.audioHiPass=conf.getBool("audioHiPass",1);
@@ -714,6 +715,7 @@ void FurnaceGUI::writeConfig(DivConfig& conf, FurnaceGUISettingGroups groups) {
     conf.set("audioEngine",String(audioBackends[settings.audioEngine]));
     conf.set("audioDevice",settings.audioDevice);
     conf.set("headphoneDevice",settings.headphoneDevice);
+    conf.set("mirawDir",settings.mirawDir);
     conf.set("sdlAudioDriver",settings.sdlAudioDriver);
     conf.set("audioQuality",settings.audioQuality);
     conf.set("audioHiPass",settings.audioHiPass);

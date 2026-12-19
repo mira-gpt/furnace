@@ -469,7 +469,11 @@ void FurnaceGUI::drawPattern() {
     const float phonesWidth=ImGui::GetFrameHeight();
     const float liveWidth=showPatternVolume ? ImGui::CalcTextSize("Live 0%").x+ImGui::CalcTextSize("Live 100%").x+
       4.0f*ImGui::GetStyle().FramePadding.x+2.0f*toolbarGap : 0.0f;
-    const float toolbarWidth=MAX(0.0f,winRect.Max.x-volumePos.x-4.0f*dpiScale-5.0f*toolbarGap-dblWidth-2.0f*phonesWidth-liveWidth);
+    float samplerWidth=0;
+#if defined(__linux__) && defined(WITH_JSON) && defined(HAVE_SNDFILE)
+    samplerWidth=phonesWidth+toolbarGap;
+#endif
+    const float toolbarWidth=MAX(0.0f,winRect.Max.x-volumePos.x-4.0f*dpiScale-5.0f*toolbarGap-dblWidth-2.0f*phonesWidth-liveWidth-samplerWidth);
     const float widthScale=MIN(dpiScale,toolbarWidth/399.0f);
     ImGui::SetNextItemWidth(MAX(1.0f,185.0f*widthScale));
     float masterPercent=e->song.masterVol*100.0f;
@@ -558,18 +562,29 @@ void FurnaceGUI::drawPattern() {
       setTempo();
     }
     tempoTooltip();
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(MAX(1.0f,74.0f*widthScale));
-    if (externalTempo) {
-      char bpmText[24]="—";
-      if (!waitingForClock) snprintf(bpmText,sizeof(bpmText),"%.2f",bpm);
-      ImGui::InputText("##PatternTempoInput",bpmText,sizeof(bpmText),ImGuiInputTextFlags_ReadOnly);
-    } else if (ImGui::InputFloat("##PatternTempoInput",&bpm,0.0f,0.0f,"%.2f",
-                               ImGuiInputTextFlags_EnterReturnsTrue)) {
-      setTempo();
-    }
-    tempoTooltip();
     ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (externalTempo) {
+      int length=0;
+      const int beat=e->getMidiInputBeat(length);
+      char beatText[16]="—";
+      if (beat) snprintf(beatText,sizeof(beatText),"%d/%d",beat,length);
+      const ImVec2 pos=ImGui::GetCursorScreenPos();
+      const ImVec2 size(MAX(ImGui::CalcTextSize(beatText).x,74.0f*widthScale),dial);
+      ImGui::Dummy(size);
+      dl->AddRectFilled(pos,pos+size,beat==1 ? IM_COL32(190,30,30,255) :
+        ImGui::GetColorU32(ImGuiCol_FrameBg),ImGui::GetStyle().FrameRounding);
+      dl->AddText(pos+(size-ImGui::CalcTextSize(beatText))*0.5f,
+        beat==1 ? IM_COL32_WHITE : ImGui::GetColorU32(ImGuiCol_Text),beatText);
+      if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s",_("MIDI beat / cycle length"));
+    } else {
+      ImGui::SetNextItemWidth(MAX(1.0f,74.0f*widthScale));
+      if (ImGui::InputFloat("##PatternTempoInput",&bpm,0.0f,0.0f,"%.2f",
+                            ImGuiInputTextFlags_EnterReturnsTrue)) {
+        setTempo();
+      }
+      tempoTooltip();
+    }
     ImGui::SameLine();
     if (dblSpeed) ImGui::PushStyleColor(ImGuiCol_Button,ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
     if (ImGui::Button(dblSpeed ? "DblSpeed ON###DblSpeed" : "DblSpeed OFF###DblSpeed",ImVec2(dblWidth,0))) {
@@ -609,7 +624,18 @@ void FurnaceGUI::drawPattern() {
       ImGui::SetTooltip("%s",curFileName.empty() ? "Zuerst einen Song laden oder speichern" :
         favorite ? "Aktuellen Song aus Favoriten entfernen" : "Aktuellen Song als Favorit markieren");
     }
+#if defined(__linux__) && defined(WITH_JSON) && defined(HAVE_SNDFILE)
+    ImGui::SameLine();
+    if (ImGui::Button(ICON_FA_MICROPHONE "##Miraw",ImVec2(phonesWidth,0))) mirawOpen=true;
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Miraw Sampler (PipeWire)");
+#endif
     ImGui::PopFont();
+
+    if (modLibraryProtected.count(curFileName)) {
+      ImGui::SameLine();
+      ImGui::TextColored(ImVec4(1.0f,0.5f,0.2f,1.0f),"§§§");
+      if (ImGui::IsItemHovered()) ImGui::SetTooltip("Als geschützt markiert");
+    }
 
     // Frozen toolbar above the row numbers.
     const float rowToolWidth=sizeRows.x*0.5f;

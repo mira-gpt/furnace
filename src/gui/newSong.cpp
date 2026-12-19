@@ -325,27 +325,42 @@ void FurnaceGUI::drawNewSong() {
   }
 
   if (accepted) {
-    e->createNew(nextDesc.c_str(),nextDescName,false);
-    liveActiveChannel.store(-1,std::memory_order_relaxed);
-    clearLiveInstruments();
-    undoHist.clear();
-    redoHist.clear();
-    curFileName="";
-    modified=false;
-    curNibble=0;
-    orderNibble=false;
-    orderCursor=-1;
-    samplePos=0;
-    updateSampleTex=true;
-    notifySampleChange=true;
-    e->calcSongTimestamps();
-    selStart=SelectionPoint();
-    selEnd=SelectionPoint();
-    cursor=SelectionPoint();
-    updateWindowTitle();
-    updateROMExportAvail();
+    createPresetSong(nextDesc,nextDescName);
     ImGui::CloseCurrentPopup();
   }
 
   newSongFirstFrame=false;
+}
+
+void FurnaceGUI::beginNewSong(FurnaceGUIWarnings action) {
+  if (action==GUI_WARN_NEW_OTTO) {
+    FurnaceGUISysDef otto(_("Ensoniq ES5506 (OTTO)"),{
+      FurnaceGUISysDefChip(DIV_SYSTEM_ES5506,1.0f,0,"channels=31")
+    });
+    createPresetSong(otto.definition,otto.name);
+  } else {
+    displayNew=true;
+  }
+}
+
+void FurnaceGUI::createPresetSong(const String& definition, const String& name) {
+  e->createNew(definition.c_str(),name,false);
+  liveActiveChannel.store(-1,std::memory_order_relaxed);
+  clearLiveInstruments();
+  undoHist.clear();
+  redoHist.clear();
+  curFileName="";
+  modified=false;
+  curNibble=0;
+  orderNibble=false;
+  orderCursor=-1;
+  samplePos=0;
+  updateSampleTex=true;
+  notifySampleChange=true;
+  e->calcSongTimestamps();
+  selStart=SelectionPoint();
+  selEnd=SelectionPoint();
+  cursor=SelectionPoint();
+  updateWindowTitle();
+  updateROMExportAvail();
 }

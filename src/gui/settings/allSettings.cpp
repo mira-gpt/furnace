@@ -1029,6 +1029,9 @@ void FurnaceGUI::initSettings() {
         }
         return ret;
       }),
+#if defined(__linux__) && defined(WITH_JSON) && defined(HAVE_SNDFILE)
+      SettingEntry::InputText(_N("Miraw sample save folder (~ = home)"),"mirawDir",&settings.mirawDir),
+#endif
       SettingEntry(_N("Headphones"),NULL,[this]{
         bool changed=false;
         ImGui::BeginDisabled(audioEngineChanged);

@@ -1110,6 +1110,7 @@ src/gui/compatFlags.cpp
 src/gui/csPlayer.cpp
 src/gui/cursor.cpp
 src/gui/dataList.cpp
+src/gui/miraw.cpp
 src/gui/debugWindow.cpp
 src/gui/doAction.cpp
 src/gui/editing.cpp
@@ -1466,7 +1467,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   if(SIDPLAYFP_INCLUDE_DIR AND SIDPLAYFP_LIBRARY)
     target_sources(${FURNACE} PRIVATE src/engine/fileOps/sid.cpp)
     set_property(SOURCE src/engine/fileOps/sid.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${SIDPLAYFP_INCLUDE_DIR}")
-    set_property(SOURCE src/engine/fileOps/fileOpsCommon.cpp src/gui/gui.cpp APPEND PROPERTY COMPILE_DEFINITIONS HAVE_SID_IMPORT)
+    set_property(SOURCE src/engine/fileOps/fileOpsCommon.cpp src/gui/gui.cpp src/gui/dataList.cpp APPEND PROPERTY COMPILE_DEFINITIONS HAVE_SID_IMPORT)
     target_link_libraries(${FURNACE} PRIVATE ${SIDPLAYFP_LIBRARY})
   endif()
 endif()

@@ -10,6 +10,10 @@ class MelodyGrid {
   int stepsPerCycle;
 
 public:
+  static int lowerPitch(int current, int candidate) {
+    return candidate>=0 && (current<0 || candidate<current) ? candidate : current;
+  }
+
   MelodyGrid(int length, int beats, int highlight, bool stretch, bool doubleSpeed, bool lead):
     rows(length),
     rowsPerCycle((int)std::lround(DivMidiNumberedClock::rowWidth(length,beats,highlight,stretch)*beats)*

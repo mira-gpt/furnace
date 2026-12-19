@@ -24,7 +24,8 @@
 // define!!!!!!
 
 #include "gui.h"
-#include "util.h"
+#include "songFormats.h"
+#include "mirawDir.h"
 #include "../ta-log.h"
 #include "../fileutils.h"
 #include "imgui.h"
@@ -2347,6 +2348,10 @@ bool dirExists(String s) {
 
 void FurnaceGUI::openFileDialog(FurnaceGUIFileDialogs type) {
   bool hasOpened=false;
+  auto sampleSaveDir=[this]() {
+    String dir=mirawFolder(settings.mirawDir);
+    return dirExists(dir)?dir:getHomeDir();
+  };
 
   String shortName;
   size_t shortNamePos=curFileName.rfind(DIR_SEPARATOR);
@@ -2364,12 +2369,9 @@ void FurnaceGUI::openFileDialog(FurnaceGUIFileDialogs type) {
       if (!dirExists(workingDirSong)) workingDirSong=getHomeDir();
       hasOpened=fileDialog->openLoad(
         _("Open File"),
-        {_("compatible files"), "*.fur *.dmf *.mod *.s3m *.xm *.it *.fc13 *.fc14 *.smod *.fc *.ftm *.0cc *.dnm *.eft *.fub *.tfe *.mid *.midi *.kar *.smf"
+        {_("compatible files"), FurnaceSongFormats::patterns,
 #ifdef HAVE_SID_IMPORT
-         " *.sid *.SID",
          _("SIDuck: C64 SID to patterns (approximate)"), "*.sid *.SID",
-#else
-         ,
 #endif
          _("all files"), "*"},
         workingDirSong,
@@ -2576,31 +2578,37 @@ void FurnaceGUI::openFileDialog(FurnaceGUIFileDialogs type) {
         dpiScale
       );
       break;
-    case GUI_FILE_SAMPLE_SAVE:
-      if (!dirExists(workingDirSample)) workingDirSample=getHomeDir();
+    case GUI_FILE_SAMPLE_SAVE: {
+      String name=e->getSample(curSample)->name;
+      for (char& ch: name) {
+        if ((unsigned char)ch<32 || strchr("/\\:*?\"<>|",ch)) ch='_';
+      }
+      while (name.size()>=4 && SDL_strcasecmp(name.c_str()+name.size()-4,".wav")==0) {
+        name.resize(name.size()-4);
+      }
+      if (name.empty()) name="sample";
       hasOpened=fileDialog->openSave(
         _("Save Sample"),
         {_("Wave file"), "*.wav"},
-        workingDirSample,
+        sampleSaveDir(),
         dpiScale,
-        (settings.autoFillSave)?e->getSample(curSample)->name:""
+        name+".wav"
       );
       break;
+    }
     case GUI_FILE_SAMPLE_SAVE_RAW:
-      if (!dirExists(workingDirSample)) workingDirSample=getHomeDir();
       hasOpened=fileDialog->openSave(
         _("Save Raw Sample"),
         {_("all files"), "*"},
-        workingDirSample,
+        sampleSaveDir(),
         dpiScale,
         (settings.autoFillSave)?e->getSample(curSample)->name:""
       );
       break;
     case GUI_FILE_SAMPLE_SAVE_ALL:
-      if (!dirExists(workingDirSample)) workingDirSample=getHomeDir();
       hasOpened=fileDialog->openSelectDir(
         _("Save All Samples"),
-        workingDirSample,
+        sampleSaveDir(),
         dpiScale
       );
       break;
@@ -3126,6 +3134,10 @@ int FurnaceGUI::load(String path, bool remix) {
       logE("could not open file!");
       return 1;
     }
+    // Reset even hidden channels before play-on-load starts the new track.
+    for (int ch=0; ch<DIV_MAX_CHANS; ++ch) {
+      e->setLiveChannelVolume(ch,100);
+    }
   }
   backupLock.lock();
   curFileName=path;
@@ -3409,21 +3421,22 @@ void FurnaceGUI::showWarning(String what, FurnaceGUIWarnings type) {
       };
       break;
     case GUI_WARN_NEW:
+    case GUI_WARN_NEW_OTTO:
       warnChoices={
-        {tYes,kYes,[this]{
+        {tYes,kYes,[this,type]{
           if (curFileName=="" || curFileName.find(backupPath)==0 || e->song.version>=0xff00) {
             openFileDialog(GUI_FILE_SAVE);
-            postWarnAction=GUI_WARN_NEW;
+            postWarnAction=type;
           } else {
             if (save(curFileName,e->song.isDMF?e->song.version:0)>0) {
               showError(fmt::sprintf(_("Error while saving file! (%s)"),lastError));
             } else {
-              displayNew=true;
+              beginNewSong(type);
             }
           }
         }},
-        {tNo,kNo,[this]{
-          displayNew=true;
+        {tNo,kNo,[this,type]{
+          beginNewSong(type);
         }},
         wCancel,
       };
@@ -4893,6 +4906,12 @@ bool FurnaceGUI::loop() {
     input>>cmd;
     const int channels=e->getTotalChannelCount();
     const bool external=e->getMidiNumberedSync()!=0 || e->getMidiClockFollow();
+    if (line=="nowplaying") {
+      if (!e->isPlaying() || e->getMidiNumberedSync()==1) return "stopped";
+      auto title=e->song.name;
+      if (title.empty()) title=curFileName.substr(curFileName.find_last_of("/\\")+1);
+      return "playing "+e->song.author.substr(0,768)+'\0'+title.substr(0,768);
+    }
     if (cmd=="melodybank") {
       // One editor snapshot, including the second half of an eight-bar loop.
       std::string mask;
@@ -4908,9 +4927,10 @@ bool FurnaceGUI::loop() {
         if (mask[ch]!='1') continue;
         const DivPattern* pat=e->curPat[ch].getPattern(e->curOrders->ord[ch][curOrder],false);
         for (int step=0; step<a*16; ++step) {
-          if (notes[step]<0) notes[step]=grid.noteForStep(step,[pat](int row) {
+          const int pitch=grid.noteForStep(step,[pat](int row) {
             return pat->newData[row][DIV_PAT_NOTE];
           });
+          notes[step]=MelodyGrid::lowerPitch(notes[step],pitch);
         }
       }
       std::string result="ok";
@@ -5710,6 +5730,13 @@ bool FurnaceGUI::loop() {
       if (ImGui::BeginMenu(settings.capitalMenuBar?_("File"):_("file"))) {
         if (ImGui::BeginMenu(_("New"))) {
           if (ImGui::MenuItem(_("New Song..."),BIND_FOR(GUI_ACTION_NEW))) doAction(GUI_ACTION_NEW);
+          if (ImGui::MenuItem(_("ES5506 (OTTO)"))) {
+            if (shouldWarnUnsaved()) {
+              showWarning(_("Unsaved changes! Save changes before creating a new song?"),GUI_WARN_NEW_OTTO);
+            } else {
+              beginNewSong(GUI_WARN_NEW_OTTO);
+            }
+          }
           if (ImGui::MenuItem(_("Remix..."))) requestRemix();
           ImGui::EndMenu();
         }
@@ -6011,6 +6038,9 @@ bool FurnaceGUI::loop() {
           ImGui::Separator();
           if (ImGui::MenuItem(_("instrument editor"), BIND_FOR(GUI_ACTION_WINDOW_INS_EDIT), insEditOpen)) insEditOpen=!insEditOpen;
           if (ImGui::MenuItem(_("sample editor"), BIND_FOR(GUI_ACTION_WINDOW_SAMPLE_EDIT), sampleEditOpen)) sampleEditOpen=!sampleEditOpen;
+#if defined(__linux__) && defined(WITH_JSON) && defined(HAVE_SNDFILE)
+          ImGui::MenuItem("Miraw Sampler",NULL,&mirawOpen);
+#endif
           if (ImGui::MenuItem(_("wavetable editor"), BIND_FOR(GUI_ACTION_WINDOW_WAVE_EDIT), waveEditOpen)) waveEditOpen=!waveEditOpen;
           ImGui::EndMenu();
         }
@@ -6277,7 +6307,13 @@ bool FurnaceGUI::loop() {
       MEASURE(waveEdit,drawWaveEdit());
       MEASURE(insList,drawInsList());
       drawModLibrary();
+#ifdef HAVE_SNDFILE
+      drawJingles();
+#endif
       drawMyInstruments();
+#if defined(__linux__) && defined(WITH_JSON) && defined(HAVE_SNDFILE)
+      drawMiraw();
+#endif
       MEASURE(insEdit,drawInsEdit());
       MEASURE(mixer,drawMixer());
 
@@ -6432,10 +6468,11 @@ bool FurnaceGUI::loop() {
         case GUI_FILE_SAMPLE_OPEN_RAW:
         case GUI_FILE_SAMPLE_OPEN_REPLACE:
         case GUI_FILE_SAMPLE_OPEN_REPLACE_RAW:
+          workingDirSample=fileDialog->getPath()+DIR_SEPARATOR_STR;
+          break;
         case GUI_FILE_SAMPLE_SAVE:
         case GUI_FILE_SAMPLE_SAVE_RAW:
         case GUI_FILE_SAMPLE_SAVE_ALL:
-          workingDirSample=fileDialog->getPath()+DIR_SEPARATOR_STR;
           break;
         case GUI_FILE_EXPORT_AUDIO_ONE:
         case GUI_FILE_EXPORT_AUDIO_PER_SYS:
@@ -6629,7 +6666,8 @@ bool FurnaceGUI::loop() {
                     }
                     break;
                   case GUI_WARN_NEW:
-                    displayNew=true;
+                  case GUI_WARN_NEW_OTTO:
+                    beginNewSong(postWarnAction);
                     break;
                   case GUI_WARN_REMIX:
                     remixCurrentSong();
@@ -9567,6 +9605,8 @@ void FurnaceGUI::syncState() {
   modLibraryDir=e->getConfString("modLibraryDir",getHomeDir()+"Music"+DIR_SEPARATOR_STR+"AmigaMods");
   const auto favorites=e->getConfObject().getStringList("modLibraryFavorites",{});
   modLibraryFavorites=std::set<String>(favorites.begin(),favorites.end());
+  const auto protectedSongs=e->getConfObject().getStringList("modLibraryProtected",{});
+  modLibraryProtected=std::set<String>(protectedSongs.begin(),protectedSongs.end());
   workingDirAudioExport=e->getConfString("lastDirAudioExport",workingDir);
   workingDirVGMExport=e->getConfString("lastDirVGMExport",workingDir);
   workingDirS98Export=e->getConfString("lastDirS98Export",workingDir);
@@ -9769,6 +9809,7 @@ void FurnaceGUI::commitState(DivConfig& conf) {
   conf.set("lastDirMusic",workingDirMusic);
   conf.set("modLibraryDir",modLibraryDir);
   conf.set("modLibraryFavorites",std::vector<String>(modLibraryFavorites.begin(),modLibraryFavorites.end()));
+  conf.set("modLibraryProtected",std::vector<String>(modLibraryProtected.begin(),modLibraryProtected.end()));
   conf.set("lastDirTest",workingDirTest);
 
   // commit last open windows

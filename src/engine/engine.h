@@ -30,6 +30,7 @@
 #include "sysDef.h"
 #include "cmdStream.h"
 #include "filePlayer.h"
+#include <memory>
 #include "midiClockFollower.h"
 #include "midiNumberedClock.h"
 #include "midiClockLead.h"
@@ -729,6 +730,7 @@ class DivEngine {
   std::atomic<bool> midiClockFollow{false}; // device preference
   std::atomic<bool> midiClockInternalOverride{false}; // explicit toolbar selection, session only
   std::atomic<float> midiInputBPM{0.0f}; // zero while no valid tempo is available
+  std::atomic<unsigned> midiInputBeat{0}; // cycle and beat in one snapshot
   double midiClockInputFrames=0.0;
   double midiClockSampleCarry=0.0;
   int midiClockPatternOrder=-1;
@@ -1455,6 +1457,9 @@ class DivEngine {
      * @return the DivFilePlayer.
      */
     DivFilePlayer* getFilePlayer();
+#ifdef HAVE_SNDFILE
+    std::unique_ptr<DivFilePlayer> jinglePlayer;
+#endif
     /**
      * get whether the player is synchronized with song playback.
      * @return state.
@@ -2229,6 +2234,11 @@ class DivEngine {
     bool getMidiLead() const { return midiLead.load(std::memory_order_relaxed); }
     int getMidiNumberedSync() const { return midiNumberedSync.load(std::memory_order_relaxed); }
     float getMidiInputBPM() const { return midiInputBPM.load(std::memory_order_relaxed); }
+    int getMidiInputBeat(int& length) const {
+      const unsigned value=midiInputBeat.load(std::memory_order_relaxed);
+      length=value>>8;
+      return value&255;
+    }
 
     // set MIDI volume curve exponent
     void setMidiVolExp(float value);

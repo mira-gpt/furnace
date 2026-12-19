@@ -266,7 +266,9 @@ bool FurnaceGUIFileDialog::openSave(String header, std::vector<String> filter, S
     jniEnv->DeleteLocalRef(activity);
     return true;
 #elif (!defined(SUPPORT_XP) || !defined(_WIN32))
-    dialogS=new pfd::save_file(header,path,filter);
+    const bool useHint=!hint.empty() && hint!="." && hint!=".." &&
+      hint.find_first_of("/\\")==String::npos;
+    dialogS=new pfd::save_file(header,useHint?curPath+hint:path,filter);
     hasError=!pfd::settings::available();
 #else
     hasError=true;

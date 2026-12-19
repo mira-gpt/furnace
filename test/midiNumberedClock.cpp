@@ -8,6 +8,18 @@ int main() {
   constexpr double rate=48000.0;
   constexpr int block=256;
   DivMidiNumberedClock clock;
+  for (int cycle: {16,32}) {
+    clock.reset();
+    assert(clock.beatSnapshot()==0);
+    for (int pulse=0; pulse<=24*cycle; ++pulse) {
+      const int beat=1+(pulse/24)%cycle;
+      const double time=pulse/48.0;
+      if (pulse%24==0) clock.marker(beat,cycle,time);
+      clock.pulse(time,pulse*1000,pulse*1000,rate,true);
+      assert(clock.beatSnapshot()==unsigned((cycle<<8)|beat));
+    }
+  }
+  clock.reset();
   assert(clock.cycleLength()==16);
   clock.marker(2,8,0);
   assert(clock.pulse(0,0,0,rate));
@@ -49,6 +61,7 @@ int main() {
     const double frame=i*1000.0;
     if (i%24==0) clock.marker((1+i/24)%16+1,16,frame/rate);
     clock.pulse(frame/rate,frame,frame,rate,armed);
+    assert((clock.beatSnapshot()&255)==unsigned((1+i/24)%16+1));
     const auto join=clock.takeJoin(frame,frame+block,rate);
     if (i==downbeat) {
       assert(join.beat==1 && join.frame==frame);

@@ -743,6 +743,7 @@ enum FurnaceGUIFileDialogs {
 enum FurnaceGUIWarnings {
   GUI_WARN_QUIT,
   GUI_WARN_NEW,
+  GUI_WARN_NEW_OTTO,
   GUI_WARN_OPEN,
   GUI_WARN_OPEN_BACKUP,
   GUI_WARN_OPEN_DROP,
@@ -1821,12 +1822,13 @@ class FurnaceGUI {
   std::vector<String> modLibraryFiles;
   std::vector<int> modLibraryMatches;
   std::set<String> modLibraryFavorites;
+  std::set<String> modLibraryProtected;
   bool modLibraryFavoritesOnly=false;
   bool modLibraryFavoritesChanged=false;
   bool modLibraryScanned=false;
   std::vector<String> myInstrumentFiles, myInstrumentFolders;
   String myInstrumentFilter, newInstrumentFolder;
-  String renameInstrumentEntry, newInstrumentName;
+  String libraryInstrumentEntry, newInstrumentName;
   bool myInstrumentsScanned=false, myInstrumentsScanOK=false;
   String workingDirVGMExport, workingDirS98Export, workingDirROMExport;
   String workingDirFont, workingDirColors, workingDirKeybinds;
@@ -2216,6 +2218,7 @@ class FurnaceGUI {
     String patFontPath;
     String audioDevice;
     String headphoneDevice;
+    String mirawDir;
     String midiInDevice;
     String midiOutDevice;
     String renderBackend;
@@ -3383,7 +3386,12 @@ class FurnaceGUI {
   void drawWaveEdit();
   void drawSampleList(bool asChild=false);
   void drawModLibrary();
+#ifdef HAVE_SNDFILE
+  void drawJingles();
+#endif
   void drawMyInstruments();
+  bool mirawOpen=false;
+  void drawMiraw();
   void addMyInstrument(DivInstrument& instrument);
   void addMySample(int sample);
   void loadMyInstrument(const String& path);
@@ -3410,6 +3418,8 @@ class FurnaceGUI {
   void drawDebug();
   void drawCSPlayer();
   void drawNewSong();
+  void beginNewSong(FurnaceGUIWarnings action);
+  void createPresetSong(const String& definition, const String& name);
   void requestRemix();
   void remixCurrentSong();
   void drawPalette();

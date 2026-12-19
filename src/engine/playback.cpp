@@ -3102,7 +3102,8 @@ void DivEngine::nextBuf(float** in, float** out, int inChans, int outChans, unsi
           DivMidiNumberedClock::decode(msg.sysExData.get(),msg.sysExLen,beat,length)) {
         midiNumberedClock.marker(beat,length,midiNumberedTime);
       } else if (msg.type==TA_MIDI_CLOCK) {
-        if (midiNumberedClock.pulse(midiNumberedTime,observedFrame,midiBufferFrame,got.rate,midiClockPatternOrder>=0)) {
+        const bool waitForOne=getMidiNumberedSync()==1 || midiClockPatternOrder>=0;
+        if (midiNumberedClock.pulse(midiNumberedTime,observedFrame,midiBufferFrame,got.rate,waitForOne)) {
           if (getMidiNumberedSync()==2 && playing && !freelance) stopPlayback(false);
           midiNumberedSync.store(1,std::memory_order_relaxed);
         }
@@ -3125,7 +3126,7 @@ void DivEngine::nextBuf(float** in, float** out, int inChans, int outChans, unsi
         case TA_MIDI_SYSEX: {
           int beat=0, length=0;
           if (DivMidiNumberedClock::decode(msg.sysExData.get(),msg.sysExLen,beat,length))
-            midiClockFollower.marker(beat);
+            midiClockFollower.marker(beat,length);
           else transport=false;
           break;
         }
@@ -3281,6 +3282,8 @@ void DivEngine::nextBuf(float** in, float** out, int inChans, int outChans, unsi
     const double bpm=numberedSync ? midiNumberedClock.bpm()
       : getMidiClockFollow() ? midiClockFollower.bpm() : 0.0;
     midiInputBPM.store((float)bpm,std::memory_order_relaxed);
+    midiInputBeat.store(numberedSync ? midiNumberedClock.beatSnapshot() :
+      (getMidiClockFollow() ? midiClockFollower.beatSnapshot() : 0),std::memory_order_relaxed);
   }
 
   // process sample/wave preview (not during audio export)
@@ -3763,6 +3766,16 @@ void DivEngine::nextBuf(float** in, float** out, int inChans, int outChans, unsi
 
     // nothing/invalid
   }
+
+#ifdef HAVE_SNDFILE
+  if (!exporting && jinglePlayer && jinglePlayer->isPlaying()) {
+    jinglePlayer->setOutputRate(got.rate);
+    jinglePlayer->mix(filePlayerBuf,outChans,size);
+    for (int ch=0; ch<outChans; ++ch) {
+      for (size_t i=0; i<size; ++i) out[ch][i]+=filePlayerBuf[ch][i]*previewVol;
+    }
+  }
+#endif
 
   // dump to oscillator buffer (a ring buffer)
   for (unsigned int i=0; i<size; i++) {

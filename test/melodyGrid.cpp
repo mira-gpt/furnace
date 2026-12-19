@@ -2,6 +2,13 @@
 #include <cassert>
 
 int main() {
+  const int left[]={72,48,-1,0,-1,60};
+  const int right[]={48,72,60,48,-1,60};
+  const int expected[]={48,48,60,0,-1,60};
+  for (int i=0; i<6; ++i) {
+    assert(MelodyGrid::lowerPitch(left[i],right[i])==expected[i]);
+    assert(MelodyGrid::lowerPitch(right[i],left[i])==expected[i]);
+  }
   for (int length: {64,128}) {
     for (bool lead: {false,true}) {
       for (bool dbl: {false,true}) {

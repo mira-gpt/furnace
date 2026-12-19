@@ -394,11 +394,6 @@ void FurnaceGUI::drawMobileControls() {
     if (ImGui::Button(ICON_FA_STOP "##Stop",buttonSize)) {
       stop();
     }
-    if (portrait) ImGui::SameLine();
-    if (ImGui::Button(ICON_FA_ARROW_DOWN "##StepOne",buttonSize)) {
-      e->stepOne(cursor.y);
-      pendingStepUpdate=1;
-    }
 
     bool repeatPattern=e->getRepeatPattern();
     pushToggleColors(repeatPattern);
@@ -713,7 +708,7 @@ void FurnaceGUI::drawEditControls() {
         : lead
         ? _("Leading on the configured MIDI output (16 beats). Click to stop and return to internal tempo.")
         : external ? _("Stop following and lead JC303 instead. Select a MIDI output in Settings, then press Play.")
-        : _("Follow Mixxx's numbered MIDI beats. Joins on the next predicted beat."));
+        : _("Follow Mixxx's numbered MIDI beats. Wait for the next MIDI beat 1 to start."));
     }
     if (ImGui::GetContentRegionAvail().x>ImGui::CalcTextSize(_("Auto Stretch")).x+ImGui::GetFrameHeight()*2) {
       ImGui::SameLine();
@@ -824,15 +819,6 @@ void FurnaceGUI::drawEditControls() {
           e->setRepeatPattern(repeatPattern);
         }
         ImGui::SameLine();
-        if (ImGui::Button(ICON_FA_ARROW_DOWN "##StepOne")) {
-          e->stepOne(cursor.y);
-          pendingStepUpdate=1;
-        }
-        if (ImGui::IsItemHovered()) {
-          ImGui::SetTooltip(_("Step one row"));
-        }
-
-        ImGui::SameLine();
         pushToggleColors(noteInputMode!=GUI_NOTE_INPUT_MONO);
         if (ImGui::Button(_(noteInputModes[noteInputMode&3]))) {
           CHANGE_NOTE_INPUT_MODE;
@@ -866,15 +852,6 @@ void FurnaceGUI::drawEditControls() {
           ImGui::SetTooltip(_("Play"));
         }
         popToggleColors();
-        ImGui::SameLine();
-        if (ImGui::Button(ICON_FA_ARROW_DOWN "##StepOne")) {
-          e->stepOne(cursor.y);
-          pendingStepUpdate=1;
-        }
-        if (ImGui::IsItemHovered()) {
-          ImGui::SetTooltip(_("Step one row"));
-        }
-
         ImGui::SameLine();
         bool repeatPattern=e->getRepeatPattern();
         pushToggleColors(repeatPattern);
@@ -998,14 +975,6 @@ void FurnaceGUI::drawEditControls() {
         if (ImGui::IsItemHovered()) {
           ImGui::SetTooltip(_("Stop"));
         }
-        if (ImGui::Button(ICON_FA_ARROW_DOWN "##StepOne",buttonSize)) {
-          e->stepOne(cursor.y);
-          pendingStepUpdate=1;
-        }
-        if (ImGui::IsItemHovered()) {
-          ImGui::SetTooltip(_("Step one row"));
-        }
-
         bool repeatPattern=e->getRepeatPattern();
         pushToggleColors(repeatPattern);
         if (ImGui::Button(ICON_FA_REPEAT "##RepeatPattern",buttonSize)) {
@@ -1159,15 +1128,6 @@ void FurnaceGUI::drawEditControls() {
         if (ImGui::IsItemHovered()) {
           ImGui::SetTooltip(_("Repeat from the beginning of this pattern"));
         }
-        ImGui::SameLine();
-        if (ImGui::Button(ICON_FA_ARROW_DOWN "##StepOne")) {
-          e->stepOne(cursor.y);
-          pendingStepUpdate=1;
-        }
-        if (ImGui::IsItemHovered()) {
-          ImGui::SetTooltip(_("Step one row"));
-        }
-
         ImGui::SameLine();
         pushToggleColors(edit);
         if (ImGui::Button(ICON_FA_CIRCLE "##Edit")) {

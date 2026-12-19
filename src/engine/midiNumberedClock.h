@@ -17,6 +17,7 @@ class DivMidiNumberedClock {
   double phaseFrame=0.0, pulseSeconds=0.0, trackerPulse=0.0;
   double scheduledJoinFrame=-1.0;
   bool startPending=false;
+  unsigned displayBeat=0;
   double elapsedSum=0.0;
   long pulseSum=0;
   std::array<double,12> intervals{};
@@ -36,6 +37,7 @@ public:
   }
 
   void reset() { *this=DivMidiNumberedClock(); }
+  unsigned beatSnapshot() const { return displayBeat; }
   int cycleLength() const { return cycle>0 ? cycle : 16; }
   static double rowWidth(int rows, int beats, int highlight, bool stretch) {
     // Mixxx's 32-beat phrase spans two patterns at the 16-beat row rate.
@@ -91,6 +93,7 @@ public:
     if (markerTime<0.0 || time-markerTime>0.02 ||
         (pulseSeconds>0.0 && time-markerTime>0.625*pulseSeconds)) return false;
     markerTime=-1.0;
+    displayBeat=(pendingCycle<<8)|pendingBeat;
     const auto distance=pulseIndex-markerPulse;
     const bool matches=markerPulse>=0 && cycle==pendingCycle && distance%pulsesPerBeat==0 &&
       (markerBeat-1+distance/pulsesPerBeat)%cycle+1==pendingBeat;
